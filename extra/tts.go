@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	google_translate_tts "github.com/GrailFinder/google-translate-tts"
 )
@@ -17,12 +18,21 @@ var (
 	TTSTextChan  = make(chan string, 10000)
 	TTSFlushChan = make(chan bool, 1)
 	TTSDoneChan  = make(chan bool, 1)
+	// TTSBusy is true from the moment an orator starts consuming a response's
+	// text until it has played the flushed batch (or been interrupted/stopped).
+	// Live conversation mode reads it to barge in on TTS that outlives the LLM
+	// round. The orator readroutine owns it, so make it atomic.
+	TTSBusy atomic.Bool
 	// endsWithPunctuation = regexp.MustCompile(`[;.!?]$`)
 )
 
 type Orator interface {
 	Speak(text string) error
 	Stop()
+	// Configure swaps the per-model synthesis settings at runtime, e.g. when the
+	// user picks another entry from the TTS presets in the props table. format
+	// is a response_format name ("wav", "mp3", ...); empty means "wav".
+	Configure(model, voice, voiceRef, refText string, speed float32, format string)
 	// pause and resume?
 	GetLogger() *slog.Logger
 }
@@ -31,7 +41,13 @@ type Orator interface {
 // WAV, so that is the default rather than the historical mp3; an explicit
 // TTS_FORMAT still wins for other OpenAI-compatible servers.
 func resolveFormat(cfg *config.Config) models.AudioFormat {
-	if f := strings.ToLower(strings.TrimSpace(cfg.TTS_FORMAT)); f != "" {
+	return resolveFormatString(cfg.TTS_FORMAT)
+}
+
+// resolveFormatString is resolveFormat for an already-extracted value, used by
+// the runtime preset switch as well as at construction time.
+func resolveFormatString(f string) models.AudioFormat {
+	if f = strings.ToLower(strings.TrimSpace(f)); f != "" {
 		return models.AudioFormat(f)
 	}
 	return models.AFWav
@@ -44,15 +60,16 @@ func NewOrator(log *slog.Logger, cfg *config.Config) Orator {
 	}
 	switch strings.ToLower(provider) {
 	case "openai", "kokoro", "audiocpp": // OpenAI-compatible TTS
+		voice := cfg.TTSVoice()
 		orator := &OpenAICompatOrator{
 			logger:   log,
 			URL:      cfg.TTS_URL,
-			Format:   resolveFormat(cfg),
-			Speed:    cfg.TTS_SPEED,
-			Voice:    cfg.TTS_VOICE,
-			Model:    cfg.TTS_MODEL,
-			VoiceRef: cfg.TTS_VOICE_REF,
-			RefText:  cfg.TTS_REFERENCE_TEXT,
+			Format:   resolveFormatString(voice.Format),
+			Speed:    voice.Speed,
+			Voice:    voice.Voice,
+			Model:    voice.Model,
+			VoiceRef: voice.VoiceRef,
+			RefText:  voice.ReferenceText,
 		}
 		if orator.Model == "" {
 			orator.Model = "tts-1"

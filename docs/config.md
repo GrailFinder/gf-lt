@@ -100,25 +100,57 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
 
 ### Text-to-Speech (TTS) Settings
 
+See [docs/audio.md](audio.md) for the full picture (server setup, cloning,
+VRAM unloading, troubleshooting). Quick reference:
+
 #### TTS_ENABLED (`false`)
 - Enable or disable text-to-speech functionality.
+
+#### TTS_PROVIDER (`"openai"`)
+- TTS backend: `"openai"` / `"kokoro"` / `"audiocpp"` (any OpenAI-compatible
+  `/v1/audio/speech` server), or `"google"` (Google Translate TTS, local playback,
+  speed + `TTS_LANGUAGE` only).
 
 #### TTS_URL (`"http://localhost:8880/v1/audio/speech"`)
 - The endpoint for the TTS API (OpenAI `/v1/audio/speech` format).
 
-#### TTS_SPEED (`1.2`)
-- Playback speed for speech output (1.0 is normal speed).
+#### TTS_PRESETS (`[]`)
+- A list of selectable TTS models defined as `[[TTS_PRESETS]]` array-of-tables.
+  **When non-empty it replaces the flat `TTS_MODEL` / `TTS_VOICE` /
+  `TTS_VOICE_REF` / `TTS_REFERENCE_TEXT` / `TTS_SPEED` / `TTS_FORMAT` keys.**
+  Switch the active one at runtime from the props table (**Ctrl+P** → `TTS model`).
+  Fields per preset: `Name`, `Model`, `Voice`, `VoiceRef`, `ReferenceText`,
+  `Speed`, `Format`.
+- Place the `[[TTS_PRESETS]]` blocks at the **end** of `config.toml`: an
+  array-of-tables changes the TOML table context, so top-level keys after it
+  would be parsed as preset fields.
 
-#### TTS_PROVIDER (`"openai"`)
-- TTS provider to use. Options: `"openai"`, `"kokoro"` (alias for `"openai"`), or `"google"`.
-  - `"openai"` / `"kokoro"`: Uses any OpenAI-compatible TTS API (requires TTS_URL to be set). Provides high-quality voice synthesis.
-  - `"google"`: Uses Google Translate TTS for local playback. Works offline using Google's public TTS API. Supports multiple languages via TTS_LANGUAGE setting.
+#### TTS_DEFAULT (`""`)
+- Name of the preset used at startup. Empty means the first preset. The runtime
+  pick from the props table is session-only and is not written back here.
 
 #### TTS_VOICE (`""`)
-- Voice name passed to the OpenAI-compatible TTS API. Examples: `"af_bella"`, `"alloy"`, `"echo"`, `"fable"`, `"onyx"`, `"nova"`, `"shimmer"`. If empty, the server default is used.
+- Voice name passed to the OpenAI-compatible TTS API. Used only when no presets
+  are defined, or as a preset's `Voice`. Examples: `"af_bella"`, `"alloy"`,
+  `"echo"`, `"azelma"`. If empty, the server default is used.
 
 #### TTS_MODEL (`""`)
-- Model name passed to the OpenAI-compatible TTS API. Defaults to `"tts-1"` if empty.
+- Model name passed to the OpenAI-compatible TTS API. Must match an `id` in the
+  server's `server.json`. Defaults to `"tts-1"` if empty.
+
+#### TTS_VOICE_REF (`""`) / TTS_REFERENCE_TEXT (`""`)
+- Voice cloning: a server-side path to reference audio plus its transcript.
+  Setting `VoiceRef` switches gf-lt to the cloning path and omits `voice`.
+  OmniVoice requires `ReferenceText` (HTTP 500 without it). Leave `VoiceRef`
+  empty for a plain preset voice.
+
+#### TTS_SPEED (`1.2`)
+- Playback speed (1.0 is normal). Only sent when > 0. Models that reject runtime
+  style controls (e.g. PocketTTS) get no `speed`; gf-lt also learns a rejection
+  automatically and retries without it.
+
+#### TTS_FORMAT (`"wav"`)
+- `response_format`. audio.cpp (OmniVoice, PocketTTS) only encodes WAV.
 
 #### TTS_LANGUAGE (`"en"`)
 - Language code for TTS (used with `google` provider).
@@ -126,6 +158,8 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
   - See Google Translate TTS documentation for supported languages.
 
 ### Speech-to-Text (STT) Settings
+
+See [docs/audio.md](audio.md) for mic behavior, live mode and tuning.
 
 #### STT_ENABLED (`false`)
 - Enable or disable speech-to-text functionality.
@@ -141,6 +175,20 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
 
 #### STT_SR (`16000`)
 - Sample rate for mic recording.
+
+#### STT_SILENCE_MS (`1000`)
+- Silence duration (ms) that ends a spoken segment, triggering transcription.
+  Lower = snappier but more mid-sentence splits.
+
+#### STT_MIN_SPEECH_MS (`200`)
+- Shortest speech burst accepted as an utterance. Shorter bursts (clicks,
+  knocks) are dropped instead of transcribed.
+
+#### STT_LIVE_MODE (`false`)
+- Start in **live conversation mode** (toggle at runtime with **F11**): finalized
+  speech is sent automatically, speech during a bot turn barges in (aborts the
+  LLM stream and cuts TTS), and tool use is disabled while active. Use
+  headphones, or the bot's own TTS will trigger barge-in.
 
 ### Database and File Settings
 

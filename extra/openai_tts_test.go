@@ -6,6 +6,7 @@ package extra
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,11 @@ func captureSpeech(t *testing.T) (*httptest.Server, *map[string]interface{}) {
 		if err != nil {
 			t.Errorf("read body: %v", err)
 		}
+		// Reset first: unmarshalling into a reused map merges keys, so a field
+		// present on an earlier request would leak into the next assertion.
+		for k := range got {
+			delete(got, k)
+		}
 		if err := json.Unmarshal(body, &got); err != nil {
 			t.Errorf("unmarshal body %q: %v", body, err)
 		}
@@ -47,6 +53,7 @@ func oratorForURL(url string, mutate func(*config.Config)) *OpenAICompatOrator {
 		mutate(cfg)
 	}
 	return &OpenAICompatOrator{
+		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		URL:      url,
 		Format:   resolveFormat(cfg),
 		Speed:    cfg.TTS_SPEED,
@@ -92,6 +99,105 @@ func TestSpeechIncludesPositiveSpeed(t *testing.T) {
 	}
 	if sp := (*got)["speed"]; sp != 1.1 {
 		t.Errorf("speed = %v, want 1.1", sp)
+	}
+}
+
+// PocketTTS rejects runtime style controls, so speed must never be sent for it
+// even when TTS_SPEED is configured.
+func TestSpeechOmitsSpeedForPocketTTS(t *testing.T) {
+	srv, got := captureSpeech(t)
+	o := oratorForURL(srv.URL, func(c *config.Config) {
+		c.TTS_MODEL = "pocket-tts"
+		c.TTS_SPEED = 1.1
+	})
+	if _, err := o.requestSound("Hi."); err != nil {
+		t.Fatal(err)
+	}
+	if sp, ok := (*got)["speed"]; ok {
+		t.Errorf("pocket-tts must not be sent speed, got %v", sp)
+	}
+}
+
+// Configure swaps the live model/voice settings, as the props-table picker does,
+// including dropping speed for a model that rejects it.
+func TestConfigureSwitchesModelVoiceAndSpeed(t *testing.T) {
+	srv, got := captureSpeech(t)
+	o := oratorForURL(srv.URL, func(c *config.Config) { c.TTS_SPEED = 1.1 })
+
+	if _, err := o.requestSound("Hi."); err != nil {
+		t.Fatal(err)
+	}
+	if (*got)["model"] != "omnivoice" {
+		t.Fatalf("initial model = %v, want omnivoice", (*got)["model"])
+	}
+	if _, ok := (*got)["speed"]; !ok {
+		t.Fatalf("omnivoice should receive speed")
+	}
+
+	o.Configure("pocket-tts", "azelma", "", "", 1.2, "wav")
+	if _, err := o.requestSound("Hi."); err != nil {
+		t.Fatal(err)
+	}
+	if (*got)["model"] != "pocket-tts" {
+		t.Errorf("model after Configure = %v, want pocket-tts", (*got)["model"])
+	}
+	if (*got)["voice"] != "azelma" {
+		t.Errorf("voice after Configure = %v, want azelma", (*got)["voice"])
+	}
+	if _, ok := (*got)["speed"]; ok {
+		t.Errorf("pocket-tts must not receive speed after Configure")
+	}
+}
+
+// Configuring a clone reference switches the payload to the cloning path.
+func TestConfigureSwitchesToClone(t *testing.T) {
+	srv, got := captureSpeech(t)
+	o := oratorForURL(srv.URL, nil)
+	o.Configure("omnivoice", "stale", "/tmp/ref.wav", "transcript", 1.1, "wav")
+	if _, err := o.requestSound("Hi."); err != nil {
+		t.Fatal(err)
+	}
+	if (*got)["voice_ref"] != "/tmp/ref.wav" {
+		t.Errorf("voice_ref = %v, want /tmp/ref.wav", (*got)["voice_ref"])
+	}
+	if _, ok := (*got)["voice"]; ok {
+		t.Errorf("voice must be omitted on the clone path, got %v", (*got)["voice"])
+	}
+}
+
+// An unknown model that rejects speed is learned: the request is retried
+// without it, and later requests skip it outright.
+func TestSpeechRetriesWithoutSpeedOnRuntimeControlError(t *testing.T) {
+	var withSpeed, withoutSpeed int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var got map[string]interface{}
+		_ = json.Unmarshal(body, &got)
+		if _, ok := got["speed"]; ok {
+			withSpeed++
+			w.WriteHeader(http.StatusInternalServerError)
+			io.WriteString(w, `{"error":{"message":"SomeTTS framework session does not support runtime style controls"}}`)
+			return
+		}
+		withoutSpeed++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	o := oratorForURL(srv.URL, func(c *config.Config) {
+		c.TTS_MODEL = "sometts" // not in the proactive pocket-tts list
+		c.TTS_SPEED = 1.1
+	})
+	if _, err := o.requestSound("Hi."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.requestSound("Hi again."); err != nil {
+		t.Fatal(err)
+	}
+	if withSpeed != 1 {
+		t.Errorf("speed sent %d times, want 1 (failed once, then dropped)", withSpeed)
+	}
+	if withoutSpeed != 2 {
+		t.Errorf("no-speed requests = %d, want 2", withoutSpeed)
 	}
 }
 
@@ -159,13 +265,16 @@ func TestRepoConfigTargetsAudioCpp(t *testing.T) {
 	if _, err := toml.Decode(string(raw), &cfg); err != nil {
 		t.Fatalf("config.toml does not parse: %v", err)
 	}
-	if cfg.TTS_FORMAT != "wav" {
-		t.Errorf("TTS_FORMAT = %q, want wav", cfg.TTS_FORMAT)
+	// Resolve through the presets so this works whether config.toml uses
+	// [[TTS_PRESETS]] or the flat TTS_* keys.
+	v := cfg.TTSVoice()
+	if v.Format != "wav" {
+		t.Errorf("effective TTS format = %q, want wav", v.Format)
 	}
-	if cfg.TTS_VOICE_REF == "" {
+	if v.VoiceRef == "" {
 		t.Skip("config.toml sets no clone reference; nothing to assert")
 	}
-	if cfg.TTS_REFERENCE_TEXT == "" {
-		t.Error("TTS_VOICE_REF is set but TTS_REFERENCE_TEXT is empty; OmniVoice returns HTTP 500")
+	if v.ReferenceText == "" {
+		t.Error("VoiceRef is set but ReferenceText is empty; OmniVoice returns HTTP 500")
 	}
 }

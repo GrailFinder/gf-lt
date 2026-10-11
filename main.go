@@ -140,6 +140,14 @@ func main() {
 	initTUI()
 	go updateModelLists()
 	pages.AddPage("main", flex, true, true)
+	if cfg.STT_LIVE_MODE && cfg.STT_ENABLED {
+		// Start live conversation once the app is up, so the toast/status
+		// updates queued by startLiveMode have a running event loop to land on.
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			app.QueueUpdateDraw(func() { startLiveMode() })
+		}()
+	}
 	if err := app.SetRoot(pages,
 		true).EnableMouse(cfg.EnableMouse).EnablePaste(true).Run(); err != nil {
 		logger.Error("failed to start tview app", "error", err)

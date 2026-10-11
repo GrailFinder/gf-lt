@@ -1,0 +1,38 @@
+{
+  "host": "127.0.0.1",
+  "port": 8081,
+  "device": 0,
+  "threads": 4,
+  "lazy_load": true,
+  "max_loaded_models": 1,
+  "models": [
+    {
+      "id": "omnivoice",
+      "family": "omnivoice",
+      "path": "/mnt/nvme/projects_heavy/ttss/audio.cpp/models/OmniVoice",
+      "task": "tts",
+      "mode": "offline",
+      "session_options": {
+        "omnivoice.generator_prefill_graph_arena_mb": "64",
+        "omnivoice.generator_decode_graph_arena_mb": "64",
+        "omnivoice.audio_tokenizer_graph_arena_mb": "64",
+        "omnivoice.generator_weight_context_mb": "64",
+        "omnivoice.audio_tokenizer_weight_context_mb": "64",
+        "omnivoice.weight_type": "f16"
+      }
+    },
+    {
+      "id": "pocket-tts",
+      "family": "pocket_tts",
+      "path": "/mnt/nvme/projects_heavy/ttss/audio.cpp/models/pocket-tts",
+      "task": "tts",
+      "mode": "offline",
+      "load_options": {
+        "language": "english"
+      },
+      "session_options": {
+        "language": "english"
+      }
+    }
+  ]
+}

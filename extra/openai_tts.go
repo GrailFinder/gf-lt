@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/neurosnap/sentences/english"
 )
@@ -39,10 +40,52 @@ type OpenAICompatOrator struct {
 	// textBuffer, interrupt etc. remain the same
 	textBuffer strings.Builder
 	interrupt  bool
+	// dropSpeed is set once a model has rejected the optional "speed" control
+	// (see requestSound), so later requests skip it instead of failing each time.
+	dropSpeed atomic.Bool
 }
 
 func (o *OpenAICompatOrator) GetLogger() *slog.Logger {
 	return o.logger
+}
+
+// oratorParams is a point-in-time copy of the mutable per-model fields, so a
+// concurrent Configure (props-table model switch) cannot tear a request.
+type oratorParams struct {
+	Format   models.AudioFormat
+	Speed    float32
+	Voice    string
+	Model    string
+	VoiceRef string
+	RefText  string
+}
+
+func (o *OpenAICompatOrator) params() oratorParams {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return oratorParams{
+		Format:   o.Format,
+		Speed:    o.Speed,
+		Voice:    o.Voice,
+		Model:    o.Model,
+		VoiceRef: o.VoiceRef,
+		RefText:  o.RefText,
+	}
+}
+
+// Configure swaps the model/voice settings at runtime. Used when the user picks
+// another TTS preset. Resets the learned "this model rejects speed" flag.
+func (o *OpenAICompatOrator) Configure(model, voice, voiceRef, refText string, speed float32, format string) {
+	o.mu.Lock()
+	o.Model = model
+	o.Voice = voice
+	o.VoiceRef = voiceRef
+	o.RefText = refText
+	o.Speed = speed
+	o.Format = resolveFormatString(format)
+	o.mu.Unlock()
+	o.dropSpeed.Store(false)
+	o.logger.Info("tts reconfigured", "model", model, "voice", voice, "clone", voiceRef != "")
 }
 
 func (o *OpenAICompatOrator) fetchAudio(text string) ([]byte, error) {
@@ -187,30 +230,50 @@ func (o *OpenAICompatOrator) tryQuantize() {
 	o.logger.Info("tts quantize", "status", resp.StatusCode, "response", strings.TrimSpace(string(body)))
 }
 
-func (o *OpenAICompatOrator) requestSound(text string) (io.ReadCloser, error) {
-	if o.URL == "" {
-		return nil, fmt.Errorf("TTS URL is empty")
-	}
+// ttsNoRuntimeSpeed reports whether a model is known to reject optional runtime
+// style controls. audio.cpp's PocketTTS backend answers HTTP 500 with
+// "does not support runtime style controls" when "speed" is present.
+func ttsNoRuntimeSpeed(model string) bool {
+	m := strings.ToLower(model)
+	return strings.Contains(m, "pocket-tts") || strings.Contains(m, "pocket_tts") ||
+		strings.Contains(m, "pockettts")
+}
+
+// isUnsupportedRuntimeControl matches the server's rejection of an optional
+// control (like "speed") so requestSound can retry without it.
+func isUnsupportedRuntimeControl(body []byte) bool {
+	s := strings.ToLower(string(body))
+	return strings.Contains(s, "runtime style controls") ||
+		(strings.Contains(s, "unsupported") && strings.Contains(s, "speed"))
+}
+
+// buildSoundPayload builds the /v1/audio/speech body. withSpeed is false when
+// the model is known to reject runtime speed or has already rejected it.
+func (o *OpenAICompatOrator) buildSoundPayload(p oratorParams, text string, withSpeed bool) map[string]interface{} {
 	payload := map[string]interface{}{
-		"model":           o.Model,
+		"model":           p.Model,
 		"input":           text,
-		"response_format": string(o.Format),
+		"response_format": string(p.Format),
 	}
-	if o.VoiceRef != "" {
+	if p.VoiceRef != "" {
 		// Cloning path: audio.cpp reads the file server-side. Sending "voice" too
 		// would make the server prefer a preset and ignore the reference audio.
-		payload["voice_ref"] = o.VoiceRef
-		if o.RefText != "" {
-			payload["reference_text"] = o.RefText
+		payload["voice_ref"] = p.VoiceRef
+		if p.RefText != "" {
+			payload["reference_text"] = p.RefText
 		}
 	} else {
-		payload["voice"] = o.Voice
+		payload["voice"] = p.Voice
 	}
 	// Only send speed when configured. audio.cpp rejects a non-positive or
-	// unsupported speed with a 400, so an unset value must stay out of the body.
-	if o.Speed > 0 {
-		payload["speed"] = o.Speed
+	// unsupported speed, so an unset value must stay out of the body.
+	if withSpeed && p.Speed > 0 {
+		payload["speed"] = p.Speed
 	}
+	return payload
+}
+
+func (o *OpenAICompatOrator) postSound(payload map[string]interface{}) (*http.Response, error) {
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal payload: %w", err)
@@ -225,12 +288,43 @@ func (o *OpenAICompatOrator) requestSound(text string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	return resp, nil
+}
+
+func (o *OpenAICompatOrator) requestSound(text string) (io.ReadCloser, error) {
+	if o.URL == "" {
+		return nil, fmt.Errorf("TTS URL is empty")
 	}
-	return resp.Body, nil
+	p := o.params()
+	withSpeed := p.Speed > 0 && !o.dropSpeed.Load() && !ttsNoRuntimeSpeed(p.Model)
+	resp, err := o.postSound(o.buildSoundPayload(p, text, withSpeed))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp.Body, nil
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	// The model may reject an optional control we sent (e.g. PocketTTS and
+	// "speed"). Drop it, remember the model, and retry once so a per-model
+	// limitation does not fail every sentence.
+	if withSpeed && isUnsupportedRuntimeControl(body) {
+		o.dropSpeed.Store(true)
+		o.logger.Warn("tts model rejects runtime speed; retrying without it",
+			"model", p.Model, "response", strings.TrimSpace(string(body)))
+		retry, retryErr := o.postSound(o.buildSoundPayload(p, text, false))
+		if retryErr != nil {
+			return nil, retryErr
+		}
+		if retry.StatusCode == http.StatusOK {
+			return retry.Body, nil
+		}
+		retryBody, _ := io.ReadAll(retry.Body)
+		retry.Body.Close()
+		return nil, fmt.Errorf("status %d: %s", retry.StatusCode, strings.TrimSpace(string(retryBody)))
+	}
+	return nil, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 func (o *OpenAICompatOrator) stoproutine() {
@@ -248,6 +342,7 @@ func (o *OpenAICompatOrator) stoproutine() {
 		o.textBuffer.Reset()
 		o.interrupt = true
 		o.mu.Unlock()
+		TTSBusy.Store(false)
 	}
 }
 
@@ -281,6 +376,7 @@ func (o *OpenAICompatOrator) readroutine() {
 	for {
 		select {
 		case chunk := <-TTSTextChan:
+			TTSBusy.Store(true)
 			o.mu.Lock()
 			o.interrupt = false
 			_, err := o.textBuffer.WriteString(chunk)
@@ -338,6 +434,7 @@ func (o *OpenAICompatOrator) readroutine() {
 			o.textBuffer.Reset()
 			o.mu.Unlock()
 			if remaining == "" {
+				TTSBusy.Store(false)
 				continue
 			}
 			o.logger.Debug("calling speakSentences with remainder", "rem", remaining)
@@ -354,6 +451,8 @@ func (o *OpenAICompatOrator) readroutine() {
 			if len(texts) > 0 {
 				o.speakSentences(texts)
 			}
+			// The flushed batch has been played (or cut short by Stop).
+			TTSBusy.Store(false)
 		}
 	}
 }

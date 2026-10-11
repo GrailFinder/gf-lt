@@ -22,5 +22,8 @@ ragimport
 onnx/
 *.log
 log.txt
+.run/
+server.json
+!server.example.json
 dumps/
 greeter

@@ -25,3 +25,6 @@ func NewSTT(logger *slog.Logger, cfg *config.Config) STT {
 var TTSTextChan = extra.TTSTextChan
 var TTSFlushChan = extra.TTSFlushChan
 var TTSDoneChan = extra.TTSDoneChan
+
+// TTSIsBusy reports whether the orator is currently speaking.
+func TTSIsBusy() bool { return extra.TTSBusy.Load() }

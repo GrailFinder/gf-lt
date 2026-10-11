@@ -159,14 +159,14 @@ Instead, enable it when you want to use it: `Ctrl+P`, select the cell named `TTS
 
 With focus on the input widget, press `Ctrl+R` to start recording from your microphone. Say your text, then press `Ctrl+R` again to stop recording. Soon the audio should be transcribed and appear in the input widget. You're free to edit, delete, or send it as is with `Esc`.
 
-If you have enabled `TTS Enabled`, then the LLM response should be read by your TTS server.
+If you have enabled `TTS Enabled`, then the LLM response should be read by your TTS server. See [docs/audio.md](audio.md) for TTS presets, the audio.cpp setup and live conversation mode.
 
 #### Chat management
 
 You can export your chat into a JSON file:
 - `Ctrl+E`: It will create a JSON file: `chat_exports/{chatname}.json`
-- `F11`: To import an exported chat.
-- `F1`: Opens the chat table. Chats are stored in an SQLite database (gflt.db). The chat table gives you a number of options (load, delete, update, start new chat, move system prompt into a message).
+- `F1`: Opens the chat table. Chats are stored in an SQLite database (gflt.db). The chat table gives you a number of options (load, delete, update, start new chat, move system prompt into a message, import json).
+- `F11`: Toggles live conversation mode (auto-send speech transcriptions, barge-in; disables tool use while active).
 - `Ctrl+N`: Prompts for a message index to fork from. Enter a number to fork the chat at that message (preserving all messages up to it). Leave empty and press Enter to start a fresh new chat (re-reads the character card).
 - `Ctrl+S`: Allows you to pick a character card. Chats are saved tied to character cards; by loading a new card you can now act upon the chats of that card.
 - `Ctrl+]`: Manually saves the current chat to the database.

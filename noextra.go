@@ -12,6 +12,7 @@ import (
 type Orator interface {
 	Speak(text string) error
 	Stop()
+	Configure(model, voice, voiceRef, refText string, speed float32, format string)
 	GetLogger() *slog.Logger
 }
 
@@ -38,6 +39,10 @@ func (d *DefaultOrator) Speak(text string) error {
 }
 
 func (d *DefaultOrator) Stop() {
+	// No-op
+}
+
+func (d *DefaultOrator) Configure(model, voice, voiceRef, refText string, speed float32, format string) {
 	// No-op
 }
 
@@ -80,3 +85,6 @@ func (d *DefaultSTT) Errors() <-chan error {
 var TTSTextChan = make(chan string, 10000)
 var TTSFlushChan = make(chan bool, 1)
 var TTSDoneChan = make(chan bool, 1)
+
+// TTSIsBusy is always false without the extra TTS modules.
+func TTSIsBusy() bool { return false }

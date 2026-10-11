@@ -42,6 +42,7 @@ func (o *GoogleTranslateOrator) stoproutine() {
 		o.textBuffer.Reset()
 		o.interrupt = true
 		o.mu.Unlock()
+		TTSBusy.Store(false)
 	}
 }
 
@@ -50,6 +51,7 @@ func (o *GoogleTranslateOrator) readroutine() {
 	for {
 		select {
 		case chunk := <-TTSTextChan:
+			TTSBusy.Store(true)
 			o.mu.Lock()
 			o.interrupt = false
 			_, err := o.textBuffer.WriteString(chunk)
@@ -109,6 +111,7 @@ func (o *GoogleTranslateOrator) readroutine() {
 			o.textBuffer.Reset()
 			o.mu.Unlock()
 			if remaining == "" {
+				TTSBusy.Store(false)
 				continue
 			}
 			o.logger.Debug("calling Speak with remainder", "rem", remaining)
@@ -124,12 +127,30 @@ func (o *GoogleTranslateOrator) readroutine() {
 					o.logger.Error("tts failed", "sentence", rs.Text, "error", err)
 				}
 			}
+			// The flushed batch has been played (or cut short by Stop).
+			TTSBusy.Store(false)
 		}
 	}
 }
 
 func (o *GoogleTranslateOrator) GetLogger() *slog.Logger {
 	return o.logger
+}
+
+// Configure applies the only preset field the Google provider uses: speed.
+// Model/voice/reference are meaningless for the translate endpoint.
+func (o *GoogleTranslateOrator) Configure(_ /*model*/, _ /*voice*/, _ /*voiceRef*/, _ /*refText*/ string, speed float32, _ /*format*/ string) {
+	if speed > 0 {
+		o.mu.Lock()
+		o.Speed = speed
+		o.mu.Unlock()
+	}
+}
+
+func (o *GoogleTranslateOrator) speed() float32 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.Speed
 }
 
 func (o *GoogleTranslateOrator) Speak(text string) error {
@@ -144,9 +165,9 @@ func (o *GoogleTranslateOrator) Speak(text string) error {
 	defer body.Close()
 	// Build ffplay command with optional speed filter
 	args := []string{"-nodisp", "-autoexit"}
-	if o.Speed > 0.1 && o.Speed != 1.0 {
+	if speed := o.speed(); speed > 0.1 && speed != 1.0 {
 		// atempo range is 0.5 to 2.0; you might clamp it here
-		args = append(args, "-af", fmt.Sprintf("atempo=%.2f", o.Speed))
+		args = append(args, "-af", fmt.Sprintf("atempo=%.2f", speed))
 	}
 	args = append(args, "-i", "pipe:0")
 	cmd := exec.Command("ffplay", args...)

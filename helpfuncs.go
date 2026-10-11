@@ -481,6 +481,12 @@ func makeStatusLine() string {
 			boolColors[isRecording])
 		statusLine += recordingS
 	}
+	if liveMode.Load() {
+		statusLine += " | [green:-:b]LIVE[-:-:-] (F11)"
+	}
+	if cfg.TTS_ENABLED {
+		statusLine += fmt.Sprintf(" | tts: [orange:-:b]%s[-:-:-] (ctrl+p)", activeTTSPresetName())
+	}
 	// completion endpoint
 	if !strings.Contains(cfg.CurrentAPI, "chat") {
 		roleInject := fmt.Sprintf(" | [%s:-:b]role injection[-:-:-] (alt+7)", boolColors[injectRole])

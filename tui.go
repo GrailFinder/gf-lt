@@ -84,7 +84,7 @@ var (
 	helpText = `
 [yellow]Esc[white]: send msg
 [yellow]PgUp/Down[white]: switch focus between input and chat widgets
-[yellow]F1[white]: manage chats
+[yellow]F1[white]: manage chats (load/rename/delete/import json)
 [yellow]F2[white]: regen last
 [yellow]F3[white]: delete last msg
 [yellow]F4[white]: edit msg
@@ -94,7 +94,7 @@ var (
 [yellow]F8[white]: copy n msg to clipboard (linux xclip or wl-copy)
 [yellow]F9[white]: table to copy from; with all code blocks
 [yellow]F10[white]: switch if LLM will respond on this message (for user to write multiple messages in a row)
-[yellow]F11[white]: import json chat file
+[yellow]F11[white]: toggle live conversation (auto-send speech, barge-in, tools off)
 [yellow]F12[white]: show this help page
 [yellow]Ctrl+][white]: save current chat to database
 [yellow]Ctrl+w[white]: resume generation on the last msg
@@ -254,6 +254,27 @@ func showToast(title, message string) {
 			}
 		})
 	})
+}
+
+// openImportChatsTable lists the JSON files in the export directory and shows
+// the import table. Reachable from the F1 "manage chats" menu ("import json").
+func openImportChatsTable() {
+	filelist, err := os.ReadDir(exportDir)
+	if err != nil {
+		showToast("failed to load exports", err.Error())
+		return
+	}
+	fli := []string{}
+	for _, f := range filelist {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		fpath := path.Join(exportDir, f.Name())
+		fli = append(fli, fpath)
+	}
+	exportsTable := makeImportChatTable(fli)
+	pages.AddPage(historyPage, exportsTable, true, true)
+	updateStatusLine()
 }
 
 func initTUI() {
@@ -1046,24 +1067,12 @@ func initTUI() {
 			updateStatusLine()
 		}
 		if event.Key() == tcell.KeyF11 {
-			// read files in chat_exports
-			filelist, err := os.ReadDir(exportDir)
-			if err != nil {
-				showToast("failed to load exports", err.Error())
+			// toggle live conversation mode (auto-send speech, barge-in)
+			if !cfg.STT_ENABLED {
+				showToast("live mode", "STT is not enabled")
 				return nil
 			}
-			fli := []string{}
-			for _, f := range filelist {
-				if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-					continue
-				}
-				fpath := path.Join(exportDir, f.Name())
-				fli = append(fli, fpath)
-			}
-			// check error
-			exportsTable := makeImportChatTable(fli)
-			pages.AddPage(historyPage, exportsTable, true, true)
-			updateStatusLine()
+			toggleLiveMode()
 			return nil
 		}
 		if event.Key() == tcell.KeyF12 {
@@ -1181,6 +1190,10 @@ func initTUI() {
 			return nil
 		}
 		if event.Key() == tcell.KeyCtrlR && cfg.STT_ENABLED {
+			if liveMode.Load() {
+				showToast("live mode", "live mode is active — F11 to stop")
+				return nil
+			}
 			if asr.IsRecording() {
 				if sttTranscribing {
 					return nil

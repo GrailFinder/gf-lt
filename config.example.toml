@@ -45,6 +45,36 @@ TTS_PROVIDER = "openai"      # "openai" (or "kokoro" alias) | "google"
 TTS_VOICE = ""               # voice name (e.g. "af_bella", "alloy", "echo", etc.)
 TTS_MODEL = ""               # model name (defaults to "tts-1" if empty)
 TTS_LANGUAGE = "en"          # language code for "google" provider
+#
+# Selectable TTS models. Define as many as you like with [[TTS_PRESETS]]; pick
+# one at runtime from the props table (ctrl+p), and set the startup choice with
+# TTS_DEFAULT. When at least one preset exists it fully replaces the flat
+# TTS_MODEL/TTS_VOICE/TTS_VOICE_REF/TTS_REFERENCE_TEXT/TTS_SPEED/TTS_FORMAT
+# keys above (TTS_URL / TTS_PROVIDER / TTS_ENABLED / TTS_LANGUAGE stay global).
+# These pair with the audio.cpp server from `make start-tts`, whose server.json
+# serves both models on :8081.
+#
+# TTS_URL = "http://localhost:8081/v1/audio/speech"
+# TTS_PROVIDER = "openai"
+# TTS_DEFAULT = "omnivoice"
+#
+# [[TTS_PRESETS]]
+# Name = "omnivoice"
+# Model = "omnivoice"
+# Voice = "nessi_sample"                    # used only when VoiceRef is empty
+# VoiceRef = "/path/to/reference.wav"       # server-side path; OmniVoice clones from it
+# ReferenceText = "transcript of the reference audio"  # REQUIRED by OmniVoice
+# Speed = 1.1
+# Format = "wav"
+#
+# [[TTS_PRESETS]]
+# Name = "pocket-tts"
+# Model = "pocket-tts"
+# Voice = "azelma"      # or alba, jane, michael, ... (models/pocket-tts/languages/english/embeddings/*.safetensors)
+# Speed = 1.2           # ignored for PocketTTS: it rejects runtime speed, so gf-lt omits it
+# VoiceRef = ""         # leave empty; a set VoiceRef switches gf-lt to the cloning path
+# ReferenceText = ""
+# Format = "wav"
 # Speech-to-Text / ASR
 # Any server exposing POST /v1/audio/transcriptions, e.g. CrispASR in --server mode:
 #   crispasr --server --port 8085 -m /path/to/parakeet.gguf --backend parakeet
@@ -54,6 +84,10 @@ STT_URL = "http://localhost:8085"  # Base URL; /v1/audio/transcriptions is appen
 ASR_MODEL = "whisper-1"  # Model name sent to the server. Ignored by backends like CrispASR that use their own loaded model.
 STT_SR = 16000  # Sample rate for audio recording
 STT_SILENCE_MS = 1000  # Silence duration (ms) before auto-transcribing a segment (0 = no auto-segmentation)
+STT_MIN_SPEECH_MS = 200  # Shortest speech burst (ms) accepted as an utterance; shorter ones are dropped as noise
+STT_LIVE_MODE = false  # Start in live conversation mode: finalized speech is sent automatically (F11 toggles).
+                       # Speech during a bot turn barges in (aborts the LLM stream + TTS). Tool use is disabled
+                       # while live mode is active. Use headphones, or the bot's own TTS will trigger barge-in.
 #
 ExportDir = "chat_exports"
 DBPATH = "gflt.db"

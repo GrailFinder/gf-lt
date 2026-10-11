@@ -57,7 +57,7 @@ func getMsgCount(msgsJSON string) string {
 }
 
 func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
-	actions := []string{"load", "rename", "delete", "update card", "move sysprompt onto 1st msg", "new_chat_from_card"}
+	actions := []string{"load", "rename", "delete", "update card", "move sysprompt onto 1st msg", "new_chat_from_card", "import json"}
 	chatList := make([]string, len(chatMap))
 	i := 0
 	for name := range chatMap {
@@ -163,8 +163,17 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 		tc.SetTextColor(tcell.ColorRed)
 		chatActTable.SetSelectable(false, false)
 		selectedChat := chatList[row-1] // -1 to account for header row
-		defer pages.RemovePage(historyPage)
+		defer func() {
+			// "import json" replaces this page with the import table, so it must
+			// survive the deferred cleanup.
+			if tc.Text != "import json" {
+				pages.RemovePage(historyPage)
+			}
+		}()
 		switch tc.Text {
+		case "import json":
+			openImportChatsTable()
+			return
 		case "load":
 			history, err := loadHistoryChat(selectedChat)
 			if err != nil {

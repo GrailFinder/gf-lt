@@ -129,6 +129,15 @@ type Config struct {
 	// TTS_FORMAT selects response_format. Defaults to wav, which is the only
 	// audio/wav-only encoder audio.cpp exposes; set explicitly for other servers.
 	TTS_FORMAT string `toml:"TTS_FORMAT"`
+	// TTS_PRESETS is a list of selectable TTS models ([[TTS_PRESETS]] in
+	// config.toml). When non-empty it replaces the flat TTS_MODEL/TTS_VOICE/
+	// TTS_VOICE_REF/TTS_REFERENCE_TEXT/TTS_SPEED/TTS_FORMAT settings; the active
+	// one is switched at runtime from the props table (ctrl+p).
+	TTSPresets []TTSPreset `toml:"TTS_PRESETS"`
+	// TTS_DEFAULT names the preset used at startup. Empty means the first one.
+	TTSDefault string `toml:"TTS_DEFAULT"`
+	// TTSActive is the runtime pick (session only, never read from disk).
+	TTSActive string `toml:"-"`
 	// STT
 	STT_TYPE       string `toml:"STT_TYPE"` // OPENAI_COMPAT (alias: crispasr)
 	STT_URL        string `toml:"STT_URL"`
@@ -136,6 +145,12 @@ type Config struct {
 	STT_ENABLED    bool   `toml:"STT_ENABLED"`
 	ASR_MODEL      string `toml:"ASR_MODEL"`
 	STT_SILENCE_MS int    `toml:"STT_SILENCE_MS"`
+	// STT_LIVE_MODE turns finalized speech into an automatically sent message
+	// (no escape press) and lets speech during a bot turn barge in. Tool use is
+	// disabled while it is active. STT_MIN_SPEECH_MS is the shortest speech
+	// burst the VAD will accept before emitting an utterance (default 200).
+	STT_LIVE_MODE     bool `toml:"STT_LIVE_MODE"`
+	STT_MIN_SPEECH_MS int  `toml:"STT_MIN_SPEECH_MS"`
 	// character spefic contetx
 	CharSpecificContextEnabled bool   `toml:"CharSpecificContextEnabled"`
 	CharSpecificContextTag     string `toml:"CharSpecificContextTag"`
@@ -292,6 +307,81 @@ func LoadConfig(fn string) (*Config, error) {
 	}
 	// if any value is empty fill with default
 	return config, nil
+}
+
+// TTSPreset is one selectable text-to-speech model definition.
+type TTSPreset struct {
+	Name          string  `toml:"Name"`
+	Model         string  `toml:"Model"`
+	Voice         string  `toml:"Voice"`
+	VoiceRef      string  `toml:"VoiceRef"`
+	ReferenceText string  `toml:"ReferenceText"`
+	Speed         float32 `toml:"Speed"`
+	Format        string  `toml:"Format"`
+}
+
+// TTSVoiceSettings is the resolved per-request TTS configuration.
+type TTSVoiceSettings struct {
+	Model         string
+	Voice         string
+	VoiceRef      string
+	ReferenceText string
+	Speed         float32
+	Format        string
+}
+
+// TTSPresetByName returns the preset with the given name, or nil.
+func (c *Config) TTSPresetByName(name string) *TTSPreset {
+	for i := range c.TTSPresets {
+		if c.TTSPresets[i].Name == name {
+			return &c.TTSPresets[i]
+		}
+	}
+	return nil
+}
+
+// ActiveTTSPreset resolves the preset in effect: the runtime pick (TTSActive),
+// else TTS_DEFAULT, else the first preset. Returns nil when no presets are
+// configured, in which case the flat TTS_* settings apply.
+func (c *Config) ActiveTTSPreset() *TTSPreset {
+	if len(c.TTSPresets) == 0 {
+		return nil
+	}
+	name := c.TTSActive
+	if name == "" {
+		name = c.TTSDefault
+	}
+	if p := c.TTSPresetByName(name); p != nil {
+		return p
+	}
+	return &c.TTSPresets[0]
+}
+
+// TTSVoice returns the effective voice settings: the active preset when
+// presets are configured, otherwise the flat TTS_* keys.
+func (c *Config) TTSVoice() TTSVoiceSettings {
+	if p := c.ActiveTTSPreset(); p != nil {
+		format := p.Format
+		if format == "" {
+			format = c.TTS_FORMAT
+		}
+		return TTSVoiceSettings{
+			Model:         p.Model,
+			Voice:         p.Voice,
+			VoiceRef:      p.VoiceRef,
+			ReferenceText: p.ReferenceText,
+			Speed:         p.Speed,
+			Format:        format,
+		}
+	}
+	return TTSVoiceSettings{
+		Model:         c.TTS_MODEL,
+		Voice:         c.TTS_VOICE,
+		VoiceRef:      c.TTS_VOICE_REF,
+		ReferenceText: c.TTS_REFERENCE_TEXT,
+		Speed:         c.TTS_SPEED,
+		Format:        c.TTS_FORMAT,
+	}
 }
 
 // ShouldStoreThinking reports whether thinking blocks are kept in the chat

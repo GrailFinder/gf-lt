@@ -27,20 +27,23 @@ type Recorder struct {
 	cmdMu      sync.Mutex
 	wg         sync.WaitGroup
 	// VAD
-	onUtterance   func(wav []byte)
-	silencePeriod time.Duration
-	speaking      bool
-	silenceSince  time.Time
-	noiseFloor    float64
-	nfCount       int
+	onUtterance     func(wav []byte)
+	silencePeriod   time.Duration
+	minSpeechPeriod time.Duration
+	speaking        bool
+	speakingSince   time.Time
+	silenceSince    time.Time
+	noiseFloor      float64
+	nfCount         int
 }
 
 func NewRecorder(logger *slog.Logger, sampleRate int) *Recorder {
 	return &Recorder{
-		logger:        logger,
-		sampleRate:    sampleRate,
-		buffer:        new(bytes.Buffer),
-		silencePeriod: 1000 * time.Millisecond,
+		logger:          logger,
+		sampleRate:      sampleRate,
+		buffer:          new(bytes.Buffer),
+		silencePeriod:   1000 * time.Millisecond,
+		minSpeechPeriod: 200 * time.Millisecond,
 	}
 }
 
@@ -50,6 +53,15 @@ func (r *Recorder) SetOnUtterance(fn func(wav []byte)) {
 
 func (r *Recorder) SetSilencePeriod(d time.Duration) {
 	r.silencePeriod = d
+}
+
+// SetMinSpeechPeriod sets the shortest speech burst that still counts as an
+// utterance. Shorter bursts (clicks, knocks, a single puff) are dropped from
+// the buffer instead of being sent for transcription.
+func (r *Recorder) SetMinSpeechPeriod(d time.Duration) {
+	if d > 0 {
+		r.minSpeechPeriod = d
+	}
 }
 
 func (r *Recorder) Start() error {
@@ -82,6 +94,7 @@ func (r *Recorder) Start() error {
 	r.recording = true
 	r.buffer.Reset()
 	r.speaking = false
+	r.speakingSince = time.Time{}
 	r.silenceSince = time.Time{}
 	r.noiseFloor = 0
 	r.nfCount = 0
@@ -172,6 +185,7 @@ func (r *Recorder) feedVAD(pcm []byte) {
 	if rms > threshold {
 		if !r.speaking {
 			r.speaking = true
+			r.speakingSince = now
 		}
 		r.silenceSince = time.Time{}
 	} else {
@@ -181,10 +195,24 @@ func (r *Recorder) feedVAD(pcm []byte) {
 			} else if now.Sub(r.silenceSince) >= r.silencePeriod {
 				r.speaking = false
 				r.silenceSince = time.Time{}
-				r.emitUtterance()
+				dur := now.Sub(r.speakingSince)
+				r.speakingSince = time.Time{}
+				if dur >= r.minSpeechPeriod {
+					r.emitUtterance()
+				} else {
+					r.logger.Debug("dropping too-short speech burst", "duration_ms", dur.Milliseconds())
+					r.dropUtterance()
+				}
 			}
 		}
 	}
+}
+
+// dropUtterance discards the buffered audio of the current segment.
+func (r *Recorder) dropUtterance() {
+	r.mu.Lock()
+	r.buffer.Reset()
+	r.mu.Unlock()
 }
 
 func (r *Recorder) emitUtterance() {

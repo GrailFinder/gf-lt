@@ -1363,6 +1363,11 @@ out:
 				TTSTextChan <- chunk
 			}
 		case <-streamDone:
+			// If the round was interrupted (F6 or live barge-in), drain the
+			// buffered chunks for display but do not hand them to TTS: the
+			// orator's chunk handler clears its interrupt flag, so feeding them
+			// would make it speak the very text the user just cut off.
+			interrupted := interruptResp.Load()
 			for len(chunkChan) > 0 {
 				chunk := <-chunkChan
 				outputHandler.Write(chunk)
@@ -1370,11 +1375,11 @@ out:
 				if cfg.AutoScrollEnabled {
 					outputHandler.ScrollToEnd()
 				}
-				if cfg.TTS_ENABLED {
+				if cfg.TTS_ENABLED && !interrupted {
 					TTSTextChan <- chunk
 				}
 			}
-			if cfg.TTS_ENABLED {
+			if cfg.TTS_ENABLED && !interrupted {
 				TTSFlushChan <- true
 			}
 			break out

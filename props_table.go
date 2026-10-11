@@ -156,6 +156,12 @@ func makePropsTable(props map[string]float32) *tview.Table {
 	addListPopupRow("Reasoning effort (OR)", reasoningEfforts, cfg.ReasoningEffort, func(option string) {
 		cfg.ReasoningEffort = option
 	})
+	// TTS model presets from [[TTS_PRESETS]]; switching applies immediately.
+	if len(cfg.TTSPresets) > 0 {
+		addListPopupRow("TTS model", ttsPresetNames(), activeTTSPresetName(), func(option string) {
+			applyTTSPreset(option)
+		})
+	}
 	// Helper function to get model list for a given API
 	getModelListForAPI := func(api string) []string {
 		if strings.Contains(api, "api.deepseek.com/") {

@@ -54,14 +54,27 @@ set values as you need them to be;
 [description of config variables](docs/config.md)
 
 #### setting up STT/TTS services
-STT and TTS are separate HTTP servers, configured in `config.toml`. This project does not
-build or start them for you; run whichever ones you want yourself.
+STT and TTS are separate HTTP servers, configured in `config.toml`; gf-lt is just an
+HTTP client for them. See **[docs/audio.md](docs/audio.md)** for the full layout.
 
-- **TTS** — any OpenAI-compatible `/v1/audio/speech` server. Set `TTS_URL`, `TTS_MODEL`
-  and `TTS_VOICE` in `config.toml`. For `wav` output only, an `audio.cpp` audiocpp_server
-  works; make sure `TTS_MODEL` matches an `id` in its `server.json`.
-- **STT** — press `Ctrl+R` to start/stop recording. With `STT_TYPE = "openai_compat"`
-  (alias `crips_asr`), set `STT_URL` to any server exposing
-  `POST /v1/audio/transcriptions`; CrispASR in `--server` mode is one such server.
-  The `model` field is ignored by such servers, so `ASR_MODEL` only matters for
-  backends that validate it.
+- **TTS** — any OpenAI-compatible `/v1/audio/speech` server. Define selectable
+  models as `[[TTS_PRESETS]]` in `config.toml`, pick the startup one with
+  `TTS_DEFAULT`, and switch at runtime from the props table (**Ctrl+P** →
+  `TTS model`). `TTS_URL` is global; each preset carries its own model/voice.
+  For `wav` output, an `audio.cpp` audiocpp_server works and the checked-in
+  `server.example.json` (copied to the gitignored `server.json` by
+  `make start-tts`) serves OmniVoice + PocketTTS on `:8081`.
+- **STT** — `Ctrl+R` starts/stops the mic and drops transcripts into the input
+  (send with `Esc`). `F11` toggles **live conversation mode**, which sends
+  finalized speech automatically and lets you barge in over the bot. Set
+  `STT_URL` to any server exposing `POST /v1/audio/transcriptions`; CrispASR in
+  `--server` mode is one such server. The `model` field is ignored by such
+  servers, so `ASR_MODEL` only matters for backends that validate it.
+
+The `Makefile` starts/stops both local servers for you:
+
+```
+make audio-start     # start ASR (:8085) + TTS (:8081)
+make audio-status    # what is listening
+make audio-stop      # stop both
+```

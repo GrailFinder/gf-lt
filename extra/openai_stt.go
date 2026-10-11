@@ -50,6 +50,9 @@ func newOpenAICompatSTT(logger *slog.Logger, cfg *config.Config) *openaiSTT {
 	if silenceMs > 0 {
 		o.recorder.SetSilencePeriod(time.Duration(silenceMs) * time.Millisecond)
 	}
+	if cfg.STT_MIN_SPEECH_MS > 0 {
+		o.recorder.SetMinSpeechPeriod(time.Duration(cfg.STT_MIN_SPEECH_MS) * time.Millisecond)
+	}
 	return o
 }
 

@@ -1,4 +1,23 @@
-.PHONY: setconfig run mission-test build build-noextra build-debug debug install install-data uninstall lint lintall install-linters installdelve checkdelve fetch-onnx install-onnx-deps
+.PHONY: setconfig run mission-test build build-noextra build-debug debug install install-data uninstall lint lintall install-linters installdelve checkdelve fetch-onnx install-onnx-deps start-asr stop-asr start-tts stop-tts audio-start audio-stop audio-restart audio-status tts-models tts-loaded tts-unload
+
+# --- Local audio backends (ASR + TTS) -------------------------------------- #
+# crispasr serves an OpenAI-compatible /v1/audio/transcriptions (gf-lt STT_URL).
+CrispASRDir     ?= /mnt/nvme/llms/CrispASR
+CrispASRBin     ?= $(CrispASRDir)/build/bin/crispasr
+CrispASRBackend ?= parakeet
+CrispASRModel   ?= $(CrispASRDir)/models/parakeet-primeline-q8_0.gguf
+ASRHost         ?= 127.0.0.1
+ASRPort         ?= 8085
+
+# audio.cpp server serves /v1/audio/speech (gf-lt TTS_URL). TTSPort must match
+# the "port" in AudioCppConfig.
+AudioCppServer ?= /mnt/nvme/projects_heavy/ttss/audio.cpp/build/linux-cuda-release/bin/audiocpp_server
+AudioCppSpecs  ?= /mnt/nvme/projects_heavy/ttss/audio.cpp/model_specs
+AudioCppConfig ?= server.json
+TTSPort        ?= 8081
+
+# Background servers keep their pid + log here (gitignored).
+RunDir ?= .run
 
 run: setconfig
 	go build -tags extra -o gf-lt && ./gf-lt
@@ -46,14 +65,24 @@ install: build install-data
 	@echo "Installed gf-lt to $(DESTDIR)$(BINDIR)/gf-lt"
 	@echo "Make sure $(DESTDIR)$(BINDIR) is in your PATH"
 
+# Note: the audio.cpp TTS config (server.json) is intentionally NOT installed:
+# gf-lt never reads it, it holds machine-specific model paths, and `make
+# start-tts` launches the server from the source checkout with ./server.json.
+# Only the template ships, as a reference.
 install-data:
 	install -d $(CONFIGDIR)/sysprompts
-	install -m 644 config.example.toml $(CONFIGDIR)/config.toml
+	@if [ -f $(CONFIGDIR)/config.toml ]; then \
+		echo "Keeping existing $(CONFIGDIR)/config.toml"; \
+	else \
+		install -m 644 config.example.toml $(CONFIGDIR)/config.toml; \
+	fi
 	cp sysprompts/*.json $(CONFIGDIR)/sysprompts/ 2>/dev/null || true
 	cp sysprompts/*.png $(CONFIGDIR)/sysprompts/ 2>/dev/null || true
+	install -m 644 server.example.json $(CONFIGDIR)/server.example.json
 	@echo ""
 	@echo "Config installed to: $(CONFIGDIR)/config.toml"
 	@echo "Edit it to set your API keys and model."
+	@echo "TTS server template (reference only): $(CONFIGDIR)/server.example.json"
 	@echo ""
 
 uninstall:
@@ -187,3 +216,99 @@ install-onnx-deps: ## Install ONNX Runtime with CUDA support (or CPU fallback)
 		echo "For GPU support, install CUDA and re-run this script."; \
 	fi && \
 	rm -rf /tmp/onnx-install
+
+# --- Audio server lifecycle ------------------------------------------------ #
+
+start-asr: ## Start the CrispASR OpenAI-compatible server
+	@mkdir -p $(RunDir)
+	@if [ -f $(RunDir)/asr.pid ] && kill -0 $$(cat $(RunDir)/asr.pid) 2>/dev/null; then \
+		echo "asr: already running (pid $$(cat $(RunDir)/asr.pid))"; \
+	elif lsof -ti tcp:$(ASRPort) >/dev/null 2>&1; then \
+		echo "asr: port $(ASRPort) already in use (pid $$(lsof -ti tcp:$(ASRPort) | tr '\n' ' '))"; \
+	else \
+		nohup $(CrispASRBin) --server --backend $(CrispASRBackend) \
+			-m $(CrispASRModel) --host $(ASRHost) --port $(ASRPort) \
+			>$(RunDir)/asr.log 2>&1 & \
+		echo $$! > $(RunDir)/asr.pid; \
+		echo "asr: started (pid $$(cat $(RunDir)/asr.pid)) on $(ASRHost):$(ASRPort), log $(RunDir)/asr.log"; \
+	fi
+
+stop-asr: ## Stop the CrispASR server
+	@stopped=0; \
+	if [ -f $(RunDir)/asr.pid ] && kill -0 $$(cat $(RunDir)/asr.pid) 2>/dev/null; then \
+		pid=$$(cat $(RunDir)/asr.pid); kill $$pid 2>/dev/null; stopped=1; \
+		sleep 1; kill -0 $$pid 2>/dev/null && kill -9 $$pid 2>/dev/null; \
+		echo "asr: stopped pid $$pid"; \
+	fi; \
+	pids=$$(lsof -ti tcp:$(ASRPort) 2>/dev/null); \
+	if [ -n "$$pids" ]; then \
+		echo "$$pids" | xargs -r kill; \
+		echo "asr: stopped listener(s) on port $(ASRPort): $$(echo $$pids | tr '\n' ' ')"; stopped=1; \
+	fi; \
+	[ "$$stopped" = 1 ] || echo "asr: not running"; \
+	rm -f $(RunDir)/asr.pid
+
+start-tts: ## Start the audio.cpp TTS server
+	@if [ ! -f $(AudioCppConfig) ]; then \
+		echo "tts: $(AudioCppConfig) missing, copying server.example.json"; \
+		cp server.example.json $(AudioCppConfig); \
+	fi
+	@mkdir -p $(RunDir)
+	@if [ -f $(RunDir)/tts.pid ] && kill -0 $$(cat $(RunDir)/tts.pid) 2>/dev/null; then \
+		echo "tts: already running (pid $$(cat $(RunDir)/tts.pid))"; \
+	elif lsof -ti tcp:$(TTSPort) >/dev/null 2>&1; then \
+		echo "tts: port $(TTSPort) already in use (pid $$(lsof -ti tcp:$(TTSPort) | tr '\n' ' '))"; \
+	else \
+		nohup $(AudioCppServer) --config $(AudioCppConfig) --log \
+			--model-spec-override $(AudioCppSpecs) \
+			>$(RunDir)/tts.log 2>&1 & \
+		echo $$! > $(RunDir)/tts.pid; \
+		echo "tts: started (pid $$(cat $(RunDir)/tts.pid)) on port $(TTSPort), log $(RunDir)/tts.log"; \
+	fi
+
+stop-tts: ## Stop the audio.cpp TTS server
+	@stopped=0; \
+	if [ -f $(RunDir)/tts.pid ] && kill -0 $$(cat $(RunDir)/tts.pid) 2>/dev/null; then \
+		pid=$$(cat $(RunDir)/tts.pid); kill $$pid 2>/dev/null; stopped=1; \
+		sleep 1; kill -0 $$pid 2>/dev/null && kill -9 $$pid 2>/dev/null; \
+		echo "tts: stopped pid $$pid"; \
+	fi; \
+	pids=$$(lsof -ti tcp:$(TTSPort) 2>/dev/null); \
+	if [ -n "$$pids" ]; then \
+		echo "$$pids" | xargs -r kill; \
+		echo "tts: stopped listener(s) on port $(TTSPort): $$(echo $$pids | tr '\n' ' ')"; stopped=1; \
+	fi; \
+	[ "$$stopped" = 1 ] || echo "tts: not running"; \
+	rm -f $(RunDir)/tts.pid
+
+audio-start: start-asr start-tts ## Start both audio servers
+
+audio-stop: stop-asr stop-tts ## Stop both audio servers
+
+audio-restart: stop-asr stop-tts start-asr start-tts ## Restart both audio servers (e.g. after editing server.json)
+
+tts-loaded: ## Show which audio.cpp models are resident in VRAM
+	@curl -s --max-time 5 http://127.0.0.1:$(TTSPort)/v1/models \
+		| python3 -c "import json,sys; [print('  %-16s %s' % (m['id'], 'loaded' if m['loaded'] else '-')) for m in json.load(sys.stdin)['data']]"
+
+tts-unload: ## Unload models from memory (all, or MODEL=<id>); they reload lazily
+	@if [ -n "$(MODEL)" ]; then \
+		curl -s --max-time 60 -X POST http://127.0.0.1:$(TTSPort)/v1/tasks/unload_models \
+			-H 'Content-Type: application/json' -d '{"model_ids":["$(MODEL)"]}'; \
+	else \
+		curl -s --max-time 60 -X POST http://127.0.0.1:$(TTSPort)/v1/tasks/unload_all_models; \
+	fi; echo
+
+audio-status: ## Show what is listening on the ASR/TTS ports
+	@for p in $(ASRPort) $(TTSPort); do \
+		pid=$$(lsof -ti tcp:$$p 2>/dev/null | tr '\n' ' '); \
+		if [ -n "$$pid" ]; then echo "port $$p: pid $$pid"; else echo "port $$p: free"; fi; \
+	done
+
+tts-models: ## List the models the audio.cpp TTS server is serving
+	@out=$$(curl -s --max-time 5 http://127.0.0.1:$(TTSPort)/v1/models); \
+	if [ -z "$$out" ]; then \
+		echo "tts: server not reachable on port $(TTSPort)"; \
+	else \
+		echo "$$out" | python3 -m json.tool 2>/dev/null || echo "$$out"; \
+	fi
