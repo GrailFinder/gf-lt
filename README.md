@@ -3,7 +3,7 @@ terminal user interface for large language models.
 made with use of [tview](https://github.com/rivo/tview)
 
 #### has/supports
-- character card spec;
+- character card spec (load existing cards and [create new ones from the TUI](docs/tutorial_rp.md#creating-a-card-inside-gf-lt));
 - API (/chat and /completion): llama.cpp, deepseek, openrouter, opencode go;
 - tts/stt (run make commands to get deps);
 - image input;

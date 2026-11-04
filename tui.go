@@ -98,7 +98,7 @@ var (
 [yellow]F12[white]: show this help page
 [yellow]Ctrl+][white]: save current chat to database
 [yellow]Ctrl+w[white]: resume generation on the last msg
-[yellow]Ctrl+s[white]: load new char/agent
+[yellow]Ctrl+s[white]: load new char/agent (or create a new card from the same menu)
 [yellow]Ctrl+e[white]: export chat to json file
 [yellow]Ctrl+c[white]: close programm
 [yellow]Ctrl+n[white]: start a new chat
@@ -850,6 +850,14 @@ func initTUI() {
 		textView.ScrollToEnd()
 	}
 	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		// The new-card form is modal and owns its keys (Tab/Backtab navigate
+		// fields, Esc cancels). Global bindings below would otherwise swallow
+		// Tab and turn Esc into a "send empty message" confirmation. Check for
+		// the page rather than the front page so a toast overlay doesn't
+		// re-enable the main bindings.
+		if pages.HasPage(newCardPage) {
+			return event
+		}
 		if event.Key() == tcell.KeyRune && event.Rune() == '5' && event.Modifiers()&tcell.ModAlt != 0 {
 			// switch cfg.ShowSys
 			cfg.ShowSys = !cfg.ShowSys

@@ -70,7 +70,7 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
 - The file path where application logs will be stored.
 
 #### SysDir (`"sysprompts"`)
-- Directory containing system prompt templates (character cards).
+- Directory containing system prompt templates (character cards). Cards may be PNG files with embedded metadata or plain JSON card files. New cards can also be created from the TUI: `Ctrl+S` -> `+ create new card` (see [the RP tutorial](tutorial_rp.md#creating-a-card-inside-gf-lt)).
 
 ### Content and Performance Settings
 

@@ -28,6 +28,27 @@ Having a card, you can start gf-lt and press `Ctrl+S` to open the card selection
 Navigate to the `load` button of the Seraphina card and press `Enter`.
 If you want to exit without changing the card, you can press Enter anywhere except the `load` button, or press `x`.
 
+#### Creating a card inside gf-lt
+
+You do not have to leave the program to make a new card.
+Press `Ctrl+S` to open the card selection table, move the cursor to the top row
+and press `Enter` on the `+ create new card` button. A form opens with:
+
+- `Char name` - the character's name (also used as the role in messages);
+- `System prompt` - the character description / instructions (required);
+- `First message (optional)` - what the character says when a chat starts.
+
+`Tab` or `Enter` moves between fields, `Ctrl+S` (or the `create` button) saves,
+and `Esc` cancels. The card is written to `SysDir` as
+`<char_name>.json` (for example `sysprompts/seraphina.json`), becomes
+immediately available in the `Ctrl+S` table and is loaded into a new chat.
+If a file with that name already exists, gf-lt refuses to overwrite it - pick
+another name or edit the file yourself.
+
+Both text fields may use the `{{char}}` and `{{user}}` placeholders; they are
+substituted with the card name and your current `UserRole` when the card is
+loaded, and stay as placeholders in the saved file.
+
 #### Username changes
 
 By default, your username is `user`.

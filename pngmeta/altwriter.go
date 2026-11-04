@@ -131,3 +131,14 @@ func createTextChunk(embed PngEmbed) ([]byte, error) {
 	}
 	return chunk.Bytes(), nil
 }
+
+// WriteCardJson writes a CharCard as a plain JSON card file. The result is
+// readable by ReadCardJson (unlike WriteToPng, which needs a PNG source).
+func WriteCardJson(card *models.CharCard, fname string) error {
+	data, err := json.MarshalIndent(card, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(fname, data, 0o644)
+}

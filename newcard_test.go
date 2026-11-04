@@ -1,0 +1,133 @@
+package main
+
+import (
+	"gf-lt/config"
+	"gf-lt/models"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+)
+
+func TestCardFileName(t *testing.T) {
+	tests := []struct {
+		role string
+		want string
+	}{
+		{"Gemma-chan", "gemma-chan.json"},
+		{"My Char", "my_char.json"},
+		{"a/b:c", "a_b_c.json"},
+		{"  ", "new_card.json"},
+	}
+	for _, tt := range tests {
+		if got := cardFileName(tt.role); got != tt.want {
+			t.Errorf("cardFileName(%q) = %q, want %q", tt.role, got, tt.want)
+		}
+	}
+}
+
+func TestCreateCardFile(t *testing.T) {
+	oldCfg, oldSysMap, oldRoleToID := cfg, sysMap, roleToID
+	t.Cleanup(func() {
+		cfg, sysMap, roleToID = oldCfg, oldSysMap, oldRoleToID
+	})
+	dir := t.TempDir()
+	cfg = &config.Config{SysDir: dir, UserRole: "user"}
+	sysMap = map[string]*models.CharCard{}
+	roleToID = map[string]string{}
+
+	cc, err := createCardFile("Test Char", "You are {{char}}, talking to {{user}}.", "Hi {{user}}!")
+	if err != nil {
+		t.Fatalf("createCardFile: %v", err)
+	}
+	if cc.Role != "Test Char" {
+		t.Errorf("role = %q", cc.Role)
+	}
+	if want := "You are Test Char, talking to user."; cc.SysPrompt != want {
+		t.Errorf("SysPrompt = %q, want %q", cc.SysPrompt, want)
+	}
+	if cc.FirstMsg != "Hi user!" {
+		t.Errorf("FirstMsg = %q", cc.FirstMsg)
+	}
+	if cc.ID != models.ComputeCardID("Test Char", cc.FilePath) {
+		t.Errorf("ID = %q, does not match role+filepath", cc.ID)
+	}
+	if filepath.Base(cc.FilePath) != "test_char.json" {
+		t.Errorf("FilePath = %q", cc.FilePath)
+	}
+	if _, err := os.Stat(cc.FilePath); err != nil {
+		t.Errorf("card file not written: %v", err)
+	}
+	if sysMap[cc.ID] != cc || roleToID["Test Char"] != cc.ID {
+		t.Errorf("card was not registered in sysMap/roleToID")
+	}
+
+	// A second card with the same name must not overwrite the first.
+	if _, err := createCardFile("Test Char", "other", ""); err == nil {
+		t.Error("expected duplicate card error")
+	}
+	if _, err := createCardFile("", "prompt", ""); err == nil {
+		t.Error("expected empty name error")
+	}
+	if _, err := createCardFile("No Prompt", "  ", ""); err == nil {
+		t.Error("expected empty sysprompt error")
+	}
+}
+
+func TestNewCardFormNavigation(t *testing.T) {
+	var cancelled bool
+	form := tview.NewForm().
+		AddInputField("Char name", "", 40, nil, nil).
+		AddTextArea("System prompt", "", 0, 8, 0, nil).
+		AddTextArea("First message (optional)", "", 0, 5, 0, nil).
+		AddButton("create", func() {}).
+		AddButton("cancel", func() {})
+	form.SetCancelFunc(func() { cancelled = true })
+
+	press := func(key tcell.Key) {
+		fi, bi := form.GetFocusedItemIndex()
+		var p tview.Primitive
+		switch {
+		case fi >= 0:
+			p = form.GetFormItem(fi)
+		case bi >= 0:
+			p = form.GetButton(bi)
+		default:
+			t.Fatal("no form item or button has focus")
+		}
+		p.InputHandler()(tcell.NewEventKey(key, 0, tcell.ModNone), func(tview.Primitive) {})
+	}
+
+	var focus func(p tview.Primitive)
+	focus = func(p tview.Primitive) { p.Focus(focus) }
+	form.Focus(focus)
+	if !form.GetFormItem(0).HasFocus() {
+		t.Fatal("first item should have focus")
+	}
+	// Tab must move focus through the text areas and then to the buttons,
+	// instead of inserting a tab character.
+	press(tcell.KeyTab)
+	if !form.GetFormItem(1).HasFocus() {
+		t.Fatal("Tab should focus the system prompt text area")
+	}
+	press(tcell.KeyTab)
+	if !form.GetFormItem(2).HasFocus() {
+		t.Fatal("Tab should focus the first message text area")
+	}
+	press(tcell.KeyTab)
+	if !form.GetButton(0).HasFocus() {
+		t.Fatal("Tab should focus the create button")
+	}
+	press(tcell.KeyBacktab)
+	if !form.GetFormItem(2).HasFocus() {
+		t.Fatal("Backtab should focus the previous text area")
+	}
+
+	// Esc in a form item must cancel, not insert/forward anything.
+	press(tcell.KeyEscape)
+	if !cancelled {
+		t.Fatal("Esc should call the form cancel func")
+	}
+}

@@ -570,42 +570,43 @@ func makeRAGTable(fileList []string, loadedFiles []string) *tview.Flex {
 }
 
 func makeAgentTable(cards []*models.CharCard) *tview.Table {
-	actions := []string{"filepath", "load"}
-	rows, cols := len(cards), len(actions)+1
 	chatActTable := tview.NewTable().
 		SetBorders(true)
-	for r := 0; r < rows; r++ {
-		for c := 0; c < cols; c++ {
-			color := tcell.ColorWhite
-			switch c {
-			case 0:
-				chatActTable.SetCell(r, c,
-					tview.NewTableCell(cards[r].Role).
-						SetTextColor(color).
-						SetAlign(tview.AlignCenter).
-						SetSelectable(false))
-			case 1:
-				if actions[c-1] == "filepath" {
-					chatActTable.SetCell(r, c,
-						tview.NewTableCell(cards[r].FilePath).
-							SetTextColor(color).
-							SetAlign(tview.AlignCenter).
-							SetSelectable(false))
-					continue
-				}
-				chatActTable.SetCell(r, c,
-					tview.NewTableCell(actions[c-1]).
-						SetTextColor(color).
-						SetAlign(tview.AlignCenter))
-			default:
-				chatActTable.SetCell(r, c,
-					tview.NewTableCell(actions[c-1]).
-						SetTextColor(color).
-						SetAlign(tview.AlignCenter))
-			}
-		}
+	// Header row: static column titles plus the "create new card" action.
+	headerColor := tcell.ColorYellow
+	chatActTable.SetCell(0, 0,
+		tview.NewTableCell("agent").
+			SetTextColor(headerColor).
+			SetAlign(tview.AlignCenter).
+			SetSelectable(false))
+	chatActTable.SetCell(0, 1,
+		tview.NewTableCell("filepath").
+			SetTextColor(headerColor).
+			SetAlign(tview.AlignCenter).
+			SetSelectable(false))
+	chatActTable.SetCell(0, 2,
+		tview.NewTableCell("+ create new card").
+			SetTextColor(headerColor).
+			SetAlign(tview.AlignCenter))
+	for r := 0; r < len(cards); r++ {
+		row := r + 1
+		color := tcell.ColorWhite
+		chatActTable.SetCell(row, 0,
+			tview.NewTableCell(cards[r].Role).
+				SetTextColor(color).
+				SetAlign(tview.AlignCenter).
+				SetSelectable(false))
+		chatActTable.SetCell(row, 1,
+			tview.NewTableCell(cards[r].FilePath).
+				SetTextColor(color).
+				SetAlign(tview.AlignCenter).
+				SetSelectable(false))
+		chatActTable.SetCell(row, 2,
+			tview.NewTableCell("load").
+				SetTextColor(color).
+				SetAlign(tview.AlignCenter))
 	}
-	chatActTable.Select(0, 0).
+	chatActTable.Select(1, 0).
 		SetFixed(1, 1).
 		SetSelectable(true, true).
 		SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorGray).Foreground(tcell.ColorWhite)).
@@ -615,6 +616,15 @@ func makeAgentTable(cards []*models.CharCard) *tview.Table {
 				return
 			}
 		}).SetSelectedFunc(func(row int, column int) {
+		if row == 0 {
+			// Header row: only the "create new card" cell is actionable.
+			if column == 2 {
+				showNewCardForm()
+				return
+			}
+			chatActTable.Select(0, 2)
+			return
+		}
 		// If user selects a non-actionable column (0 or 1), move to first action column (2)
 		if column <= 1 {
 			if chatActTable.GetColumnCount() > 2 {
@@ -628,7 +638,7 @@ func makeAgentTable(cards []*models.CharCard) *tview.Table {
 		// notification := fmt.Sprintf("chat: %s; action: %s", selectedChat, tc.Text)
 		switch tc.Text {
 		case "load":
-			applyCharCard(cards[row], true)
+			applyCharCard(cards[row-1], true)
 			// replace textview
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
 			colorText()
@@ -637,7 +647,7 @@ func makeAgentTable(cards []*models.CharCard) *tview.Table {
 			app.SetFocus(textArea)
 			return
 		default:
-			pages.RemovePage(agentPage)
+			chatActTable.SetSelectable(true, true)
 			return
 		}
 	})
