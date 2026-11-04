@@ -131,3 +131,38 @@ func TestNewCardFormNavigation(t *testing.T) {
 		t.Fatal("Esc should call the form cancel func")
 	}
 }
+
+func TestFormKeyCapture(t *testing.T) {
+	var submitted, cancelled bool
+	capture := formKeyCapture(
+		func() { submitted = true },
+		func() { cancelled = true },
+		func() *tcell.EventKey { return tcell.NewEventKey(tcell.KeyCtrlV, 0, tcell.ModNone) },
+	)
+
+	if ev := capture(tcell.NewEventKey(tcell.KeyCtrlS, 0, tcell.ModNone)); ev != nil || !submitted {
+		t.Error("Ctrl+S should submit and consume the event")
+	}
+	if ev := capture(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone)); ev != nil || !cancelled {
+		t.Error("Esc should cancel and consume the event")
+	}
+	ev := capture(tcell.NewEventKey(tcell.KeyInsert, 0, tcell.ModNone))
+	if ev == nil || ev.Key() != tcell.KeyCtrlV {
+		t.Errorf("Insert should be turned into Ctrl+V, got %v", ev)
+	}
+	// Tab must be left to the form so it can move focus.
+	if ev := capture(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone)); ev == nil || ev.Key() != tcell.KeyTab {
+		t.Error("Tab should be passed through")
+	}
+}
+
+func TestTextAreaPastesClipboardAtCursor(t *testing.T) {
+	area := tview.NewTextArea()
+	area.SetClipboard(nil, func() string { return "pasted" })
+	area.SetText("hello ", true)
+	// This is what the form's Insert shortcut forwards to the text area.
+	area.InputHandler()(tcell.NewEventKey(tcell.KeyCtrlV, 0, tcell.ModNone), func(tview.Primitive) {})
+	if got := area.GetText(); got != "hello pasted" {
+		t.Errorf("text after paste = %q, want %q", got, "hello pasted")
+	}
+}

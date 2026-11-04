@@ -39,7 +39,9 @@ and press `Enter` on the `+ create new card` button. A form opens with:
 - `First message (optional)` - what the character says when a chat starts.
 
 `Tab` or `Enter` moves between fields, `Ctrl+S` (or the `create` button) saves,
-and `Esc` cancels. The card is written to `SysDir` as
+and `Esc` cancels. `Insert` pastes from the system clipboard (the same
+xclip/wl-paste mechanism as the main input) at the cursor; in the single-line
+char name field pasted line breaks are flattened to spaces. The card is written to `SysDir` as
 `<char_name>.json` (for example `sysprompts/seraphina.json`), becomes
 immediately available in the `Ctrl+S` table and is loaded into a new chat.
 If a file with that name already exists, gf-lt refuses to overwrite it - pick

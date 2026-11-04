@@ -73,6 +73,26 @@ func createCardFile(role, sysPrompt, firstMsg string) (*models.CharCard, error) 
 	return cc, nil
 }
 
+// formKeyCapture handles the shortcuts shared by the new-card form widgets:
+// Ctrl+S submits, Esc cancels and Insert is swapped for whatever onInsert
+// returns (the text areas use it to turn Insert into a regular Ctrl+V paste).
+// Everything else, Tab included, is passed through to the widget.
+func formKeyCapture(onSubmit, onCancel func(), onInsert func() *tcell.EventKey) func(*tcell.EventKey) *tcell.EventKey {
+	return func(event *tcell.EventKey) *tcell.EventKey {
+		switch event.Key() {
+		case tcell.KeyCtrlS:
+			onSubmit()
+			return nil
+		case tcell.KeyEscape:
+			onCancel()
+			return nil
+		case tcell.KeyInsert:
+			return onInsert()
+		}
+		return event
+	}
+}
+
 // showNewCardForm shows a modal form for creating a new character card.
 func showNewCardForm() {
 	roleLabel := "Char name"
@@ -125,31 +145,52 @@ func showNewCardForm() {
 	form.GetFormItemByLabel(firstLabel).(*tview.TextArea).
 		SetPlaceholder("Optional first message the character sends...")
 
-	// Ctrl+S submits and Esc cancels from any focused item. Tab is left to the
-	// form, which moves focus to the next field (the form sets its own finished
-	// handler on every item). The form itself never receives keys, so the
-	// capture has to be attached to each item.
-	submitCapture := func(event *tcell.EventKey) *tcell.EventKey {
-		switch event.Key() {
-		case tcell.KeyCtrlS:
-			createCard()
-			return nil
-		case tcell.KeyEscape:
-			cancel()
-			return nil
-		}
-		return event
+	// Ctrl+S submits, Esc cancels and Insert pastes from the system clipboard
+	// from any focused item. Tab is left to the form, which moves focus to the
+	// next field (the form sets its own finished handler on every item). The
+	// form itself never receives keys, so the capture has to be attached to
+	// each item.
+	makeCapture := func(onInsert func() *tcell.EventKey) func(*tcell.EventKey) *tcell.EventKey {
+		return formKeyCapture(createCard, cancel, onInsert)
+	}
+	// Text areas paste at the cursor: give them the OS clipboard and turn
+	// Insert into their regular Ctrl+V paste.
+	attachToTextArea := func(area *tview.TextArea) {
+		area.SetClipboard(nil, func() string {
+			text, err := readFromClipboard()
+			if err != nil {
+				logger.Warn("failed to read clipboard", "error", err)
+				showToast("clipboard", err.Error())
+				return ""
+			}
+			return text
+		})
+		area.SetInputCapture(makeCapture(func() *tcell.EventKey {
+			return tcell.NewEventKey(tcell.KeyCtrlV, 0, tcell.ModNone)
+		}))
 	}
 	for i := 0; i < form.GetFormItemCount(); i++ {
 		switch item := form.GetFormItem(i).(type) {
 		case *tview.InputField:
-			item.SetInputCapture(submitCapture)
+			item.SetInputCapture(makeCapture(func() *tcell.EventKey {
+				text, err := readFromClipboard()
+				if err != nil {
+					logger.Warn("failed to read clipboard", "error", err)
+					showToast("clipboard", err.Error())
+					return nil
+				}
+				// Input fields are single line; drop pasted line breaks.
+				text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", " ")
+				item.SetText(item.GetText() + text)
+				return nil
+			}))
 		case *tview.TextArea:
-			item.SetInputCapture(submitCapture)
+			attachToTextArea(item)
 		}
 	}
+	buttonCapture := makeCapture(func() *tcell.EventKey { return nil })
 	for i := 0; i < form.GetButtonCount(); i++ {
-		form.GetButton(i).SetInputCapture(submitCapture)
+		form.GetButton(i).SetInputCapture(buttonCapture)
 	}
 
 	modal := tview.NewFlex().
