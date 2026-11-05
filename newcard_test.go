@@ -3,8 +3,10 @@ package main
 import (
 	"gf-lt/config"
 	"gf-lt/models"
+	"gf-lt/pngmeta"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
@@ -164,5 +166,47 @@ func TestTextAreaPastesClipboardAtCursor(t *testing.T) {
 	area.InputHandler()(tcell.NewEventKey(tcell.KeyCtrlV, 0, tcell.ModNone), func(tview.Primitive) {})
 	if got := area.GetText(); got != "hello pasted" {
 		t.Errorf("text after paste = %q, want %q", got, "hello pasted")
+	}
+}
+
+func TestWriteCardFileJSON(t *testing.T) {
+	dir := t.TempDir()
+	fpath := filepath.Join(dir, "test_char.json")
+	cc := &models.CharCard{
+		ID:         models.ComputeCardID("Test Char", fpath),
+		Role:       "Test Char",
+		SysPrompt:  "You are Test Char, talking to user.",
+		FirstMsg:   "Hi user!",
+		FilePath:   fpath,
+		Characters: []string{"Test Char", "user"},
+	}
+	if err := pngmeta.WriteCardJson(cc, fpath); err != nil {
+		t.Fatalf("initial WriteCardJson: %v", err)
+	}
+
+	// This is what "update card" does after taking the messages from the chat.
+	cc.SysPrompt = "You are Test Char, talking to user."
+	cc.FirstMsg = "Hi user!"
+	if err := writeCardFile(cc, "user"); err != nil {
+		t.Fatalf("writeCardFile(json): %v", err)
+	}
+
+	raw, err := os.ReadFile(fpath)
+	if err != nil {
+		t.Fatalf("read card: %v", err)
+	}
+	if !strings.Contains(string(raw), "{{char}}") || !strings.Contains(string(raw), "{{user}}") {
+		t.Errorf("json card should keep placeholders, got:\n%s", raw)
+	}
+
+	got, err := pngmeta.ReadCardJson(fpath, "user")
+	if err != nil {
+		t.Fatalf("ReadCardJson: %v", err)
+	}
+	if got.SysPrompt != cc.SysPrompt {
+		t.Errorf("SysPrompt round-trip = %q, want %q", got.SysPrompt, cc.SysPrompt)
+	}
+	if got.FirstMsg != cc.FirstMsg {
+		t.Errorf("FirstMsg round-trip = %q, want %q", got.FirstMsg, cc.FirstMsg)
 	}
 }

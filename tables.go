@@ -56,6 +56,19 @@ func getMsgCount(msgsJSON string) string {
 	return strconv.Itoa(len(msgs))
 }
 
+// writeCardFile saves cc back to its source file. PNG cards get the spec embedded
+// in the image; JSON cards are rewritten as JSON (a PNG rewrite fails on them).
+func writeCardFile(cc *models.CharCard, userName string) error {
+	if strings.EqualFold(path.Ext(cc.FilePath), ".json") {
+		stored := *cc
+		// Keep placeholders in the file, like cards created via the new-card form.
+		stored.SysPrompt = strings.ReplaceAll(stored.SysPrompt, stored.Role, "{{char}}")
+		stored.SysPrompt = strings.ReplaceAll(stored.SysPrompt, userName, "{{user}}")
+		return pngmeta.WriteCardJson(&stored, cc.FilePath)
+	}
+	return pngmeta.WriteToPng(cc.ToSpec(userName), cc.FilePath, cc.FilePath)
+}
+
 func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 	actions := []string{"load", "rename", "delete", "update card", "move sysprompt onto 1st msg", "new_chat_from_card", "import json"}
 	chatList := make([]string, len(chatMap))
@@ -208,8 +221,15 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 			pages.RemovePage(historyPage)
 			return
 		case "update card":
-			// save updated card
+			if len(chatBody.Messages) < 2 {
+				showToast("error", "chat needs a system prompt and a first message")
+				return
+			}
 			fi := strings.Index(selectedChat, "_")
+			if fi < 0 || fi+1 >= len(selectedChat) {
+				showToast("error", "cannot determine card for chat: "+selectedChat)
+				return
+			}
 			agentName := selectedChat[fi+1:]
 			cc := GetCardByRole(agentName)
 			if cc == nil {
@@ -221,9 +241,12 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 			cleaned := removeToolGuide([]models.RoleMsg{{Role: "system", Content: chatBody.Messages[0].Content}})
 			cc.SysPrompt = cleaned[0].Content
 			cc.FirstMsg = chatBody.Messages[1].Content
-			if err := pngmeta.WriteToPng(cc.ToSpec(cfg.UserRole), cc.FilePath, cc.FilePath); err != nil {
-				logger.Error("failed to write charcard", "error", err)
+			if err := writeCardFile(cc, cfg.UserRole); err != nil {
+				logger.Error("failed to write charcard", "path", cc.FilePath, "error", err)
+				showToast("error", "failed to update card: "+path.Base(cc.FilePath))
+				return
 			}
+			showToast("card updated", path.Base(cc.FilePath))
 			return
 		case "move sysprompt onto 1st msg":
 			chatBody.Messages[1].Content = chatBody.Messages[0].Content + chatBody.Messages[1].Content
