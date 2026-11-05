@@ -8,6 +8,12 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// (c *Config).ResolvePath expands ~ and resolves relative paths against the
+// directory of the loaded config file.
+func (c *Config) ResolvePath(p string) string {
+	return resolvePath(p, c.ConfigDir)
+}
+
 // ResolveConfigPath searches for config.toml in CWD, then ~/.config/gf-lt/.
 // Returns empty string if not found.
 func ResolveConfigPath() string {
@@ -54,6 +60,32 @@ type MCPServerConfig struct {
 
 type ModelManagementConfig struct {
 	VRAMFreeServers []string `toml:"VRAMFreeServers"`
+}
+
+// ProactiveConfig makes the bot start conversations on its own: while idle,
+// a background ticker nudges her (see proactive.go) so she thinks up or
+// writes a message to the user unprompted.
+type ProactiveConfig struct {
+	Enabled bool `toml:"Enabled"`
+	// Interval is the base wait between nudges (e.g. "8m"). The actual wait
+	// is jittered to Interval * uniform(0.75, 1.25) so it does not feel metronomic.
+	Interval string `toml:"Interval"`
+	// FirstAfter is the wait after startup before the first nudge (e.g. "90s").
+	FirstAfter string `toml:"FirstAfter"`
+	// MinIdle is how long the bot must have been quiet before a nudge fires (e.g. "90s").
+	MinIdle string `toml:"MinIdle"`
+	// Style selects how the nudge reaches the model:
+	//   - "think" (default): an assistant think block is injected and the round
+	//     resumes from it — she continues her own thought into a message.
+	//     Cleanest history, no tools exposed for that round.
+	//   - "tool": a tool-role message is injected; she responds to it.
+	//   - "user": the nudge arrives as a plain user message (simplest fallback).
+	Style string `toml:"Style"`
+	// MaxPerDay caps nudges per calendar day; 0 = unlimited.
+	MaxPerDay int `toml:"MaxPerDay"`
+	// Messages optionally overrides the built-in nudge prompts. Templates may
+	// use {{user}} and {{char}}.
+	Messages []string `toml:"Messages"`
 }
 
 type Config struct {
@@ -167,6 +199,7 @@ type Config struct {
 	PlaywrightDebug   bool `toml:"PlaywrightDebug"` // !headless
 	// CLI mode
 	CLIMode       bool
+	DaemonMode    bool // CLI: keep running after stdin closes (autostart/daemon use)
 	UseNotifySend bool
 	// Mission mode (auto issue solver)
 	MissionMode           bool
@@ -185,6 +218,11 @@ type Config struct {
 	IssuesDir             string                 `toml:"IssuesDir"`
 	ModelManagement       *ModelManagementConfig `toml:"ModelManagement"`
 	DisableRoll           bool                   `toml:"DisableRoll"`
+	// Proactive drives the idle self-nudge ticker (see proactive.go).
+	Proactive ProactiveConfig `toml:"Proactive"`
+	// DefaultCard, if set and no -card flag was passed, is the syscard JSON
+	// path loaded at startup (relative paths resolve against the config dir).
+	DefaultCard string `toml:"DefaultCard"`
 }
 
 func LoadConfig(fn string) (*Config, error) {

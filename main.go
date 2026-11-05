@@ -61,8 +61,16 @@ var (
 func main() {
 	// parse flags
 	flag.BoolVar(&cfg.CLIMode, "cli", false, "Run in CLI mode without TUI")
+	flag.BoolVar(&cfg.DaemonMode, "daemon", false, "CLI: keep running after stdin closes (for autostart/daemons)")
 	flag.BoolVar(&cfg.ToolUse, "tools", true, "run with tools")
-	flag.StringVar(&cfg.CurrentModel, "model", "auto", "name of the model to use (default: auto, overridden by GF_LT_MODEL env if set)")
+	// honor config.toml CurrentModel as the flag default; "auto" is the final
+	// fallback (flag.StringVar would otherwise overwrite the config value with
+	// the "auto" default at registration time)
+	modelDefault := cfg.CurrentModel
+	if modelDefault == "" {
+		modelDefault = "auto"
+	}
+	flag.StringVar(&cfg.CurrentModel, "model", modelDefault, "name of the model to use (default: config CurrentModel, or auto; overridden by GF_LT_MODEL env if set)")
 	flag.StringVar(&cliCardPath, "card", "", "Path to syscard JSON file")
 	flag.BoolVar(&cliContinue, "continue", false, "Continue from last chat (by agent or card)")
 	flag.StringVar(&cliMsg, "msg", "", "Send message and exit (one-shot mode)")
@@ -91,6 +99,12 @@ func main() {
 		if envModel := os.Getenv("GF_LT_MODEL"); envModel != "" {
 			cfg.CurrentModel = envModel
 		}
+	}
+	// DefaultCard: config-level fallback for -card, so the app can autostart
+	// with a specific character (e.g. Gemma) without a flag each time.
+	if cliCardPath == "" && cfg.DefaultCard != "" {
+		cliCardPath = cfg.ResolvePath(cfg.DefaultCard)
+		logger.Info("using DefaultCard from config", "path", cliCardPath)
 	}
 	// Priority: --issues-dir flag > GF_LT_ISSUES_DIR env > "./issues"
 	if cfg.IssuesDir == "auto" {
@@ -139,6 +153,21 @@ func main() {
 	}
 	initTUI()
 	go updateModelLists()
+	// -card / DefaultCard in TUI mode: load the card (and its last chat) the
+	// same way the chat table's "load" action does.
+	if cliCardPath != "" {
+		if card, err := pngmeta.ReadCardJson(cliCardPath, cfg.UserRole); err != nil {
+			logger.Warn("failed to load card for TUI startup", "path", cliCardPath, "error", err)
+		} else {
+			sysMap[card.ID] = card
+			roleToID[card.Role] = card.ID
+			applyCharCard(card, true)
+			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
+			colorText()
+			updateStatusLine()
+			logger.Info("loaded card for TUI startup", "role", card.Role)
+		}
+	}
 	pages.AddPage("main", flex, true, true)
 	if cfg.STT_LIVE_MODE && cfg.STT_ENABLED {
 		// Start live conversation once the app is up, so the toast/status
@@ -261,6 +290,12 @@ func runCLIMode() {
 		chatRoundChan <- &models.ChatRoundReq{Role: persona, UserMsg: msg}
 		<-cliRespDone
 		fmt.Println()
+	}
+	if cfg.DaemonMode {
+		// stdin closed (e.g. systemd): stay alive so the proactive ticker
+		// keeps nudging the bot; her replies print to stdout and speak via TTS.
+		logger.Info("stdin closed; daemon mode - staying alive until stopped")
+		<-ctx.Done()
 	}
 }
 

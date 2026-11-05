@@ -32,6 +32,9 @@ SysDir = "sysprompts"     # relative paths resolve against the config.toml direc
 ChunkLimit = 100000
 AutoScrollEnabled = true
 AutoCleanToolCallsFromCtx = false
+# autostart character: used when -card is not passed (TUI and CLI modes);
+# resolved against the config.toml directory
+DefaultCard = ""
 # rag settings
 RAGBatchSize = 1
 RAGWordLimit = 250
@@ -117,3 +120,14 @@ FSAllowOutOfRoot = true
 # Useful when both the LLM and MCP tools need the same GPU VRAM.
 # [ModelManagement]
 #   VRAMFreeServers = ["imgen"]  # MCP servers whose tools trigger unload/reload
+
+# proactive mode: while idle, nudge the bot so she starts the conversation
+# herself. NOTE: keep this [Proactive] table AFTER all top-level keys (TOML).
+[Proactive]
+Enabled = false
+Interval = "10m"     # base wait between nudges (jittered ±25%)
+FirstAfter = "90s"   # wait after startup before the first nudge
+MinIdle = "90s"      # bot must have been quiet this long
+Style = "think"      # think | tool | user
+MaxPerDay = 8        # 0 = unlimited
+# Messages = ["my own nudge prompt with {{user}}"]  # optional override

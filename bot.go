@@ -52,6 +52,9 @@ var (
 	lastToolCall           *models.FuncCall
 	lastCompletedToolCalls []models.ToolCall
 	lastRespStats          *models.ResponseStats
+	// lastRoundEnd is the wall time of the most recent completed round (unix
+	// nanos, 0 = no round yet). The proactive nudge waits MinIdle after this.
+	lastRoundEnd           atomic.Int64
 	outputHandler          OutputHandler
 	cliPrevOutput          string
 	cliRespDone            chan bool
@@ -1250,6 +1253,12 @@ func showSpinnerCLI() {
 func chatRound(r *models.ChatRoundReq) error {
 	interruptResp.Store(false)
 	botRespMode.Store(true)
+	if r.Inject != nil {
+		// Requested from another goroutine (e.g. the proactive nudge); safe
+		// here because chatRound is the only place messages are appended.
+		chatBody.Messages = append(chatBody.Messages, *r.Inject)
+		logger.Debug("injected msg into chatBody", "role", r.Inject.Role, "len", len(r.Inject.Content))
+	}
 	go showSpinner()
 	updateStatusLine()
 	botPersona := cfg.AssistantRole
@@ -1259,6 +1268,7 @@ func chatRound(r *models.ChatRoundReq) error {
 	defer func() {
 		botRespMode.Store(false)
 		ClearImageAttachments()
+		lastRoundEnd.Store(time.Now().UnixNano())
 	}()
 	// check that there is a model set to use if is not local
 	choseChunkParser()
@@ -2322,7 +2332,12 @@ func startNewCLIChat() []models.RoleMsg {
 	activeChatName = newChat.Name
 	chatMap[newChat.Name] = newChat
 	cliPrevOutput = ""
-	chatBody.Messages = nil
+	// charToStart above set [system, firstMsg] from the card; keep it for card
+	// chats. The default assistant has no card, so its history stays empty and
+	// grows from the first round.
+	if currentCardID == "" {
+		chatBody.Messages = nil
+	}
 	return chatBody.Messages
 }
 
@@ -2466,4 +2481,5 @@ func init() {
 	// atomic default values
 	cachedModelColor.Store("orange")
 	go chatWatcher(ctx)
+	go startProactiveTicker(ctx)
 }

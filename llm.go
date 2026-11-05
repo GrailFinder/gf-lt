@@ -457,6 +457,9 @@ func (op LCPChat) FormMsg(msg, role string, resume bool) (io.Reader, error) {
 		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ToolSysMsgChat)
 	}
 	filteredMessages, _ := filterMessagesForCurrentCharacter(chatBody.Messages)
+	// consolidate BEFORE the role mapping below: consolidateAssistantMessages
+	// compares against cfg.AssistantRole, which the mapping rewrites to "assistant"
+	filteredMessages = consolidateAssistantMessages(filteredMessages)
 	// openai /v1/chat does not support custom roles; needs to be user, assistant, system
 	// Add persona suffix to the last user message to indicate who the assistant should reply as
 	bodyCopy := &models.ChatBody{
@@ -657,6 +660,8 @@ func (ds DeepSeekerChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ToolSysMsgChat)
 	}
 	filteredMessages, _ := filterMessagesForCurrentCharacter(chatBody.Messages)
+	// consolidate BEFORE the role mapping below (see LCPChat.FormMsg)
+	filteredMessages = consolidateAssistantMessages(filteredMessages)
 	// Create copy of chat body with standardized user role
 	// Add persona suffix to the last user message to indicate who the assistant should reply as
 	bodyCopy := &models.ChatBody{
@@ -860,6 +865,8 @@ func (or OpenRouterChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ToolSysMsgChat)
 	}
 	filteredMessages, _ := filterMessagesForCurrentCharacter(chatBody.Messages)
+	// consolidate BEFORE the role mapping below (see LCPChat.FormMsg)
+	filteredMessages = consolidateAssistantMessages(filteredMessages)
 	// Create copy of chat body with standardized user role
 	// Add persona suffix to the last user message to indicate who the assistant should reply as
 	bodyCopy := &models.ChatBody{

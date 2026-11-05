@@ -823,6 +823,10 @@ func fetchSlotTokens() {
 		if len(slots) > 0 {
 			cachedSlotTokens = slots[0].NPromptTokens
 			logger.Debug("fetched slot tokens", "tokens", cachedSlotTokens, "model", currentModel)
+			// app is nil in CLI/mission modes; QueueUpdateDraw would panic there
+			if app == nil {
+				return
+			}
 			app.QueueUpdateDraw(func() {
 				updateStatusLine()
 			})

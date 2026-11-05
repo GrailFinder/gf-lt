@@ -697,6 +697,11 @@ type ChatRoundReq struct {
 	Role    string
 	Regen   bool
 	Resume  bool
+	// Inject, if non-nil, is appended to chatBody.Messages by chatRound
+	// (the single consumer of chatRoundChan) before FormMsg runs. This keeps
+	// history mutation on the chat-goroutine side and safe to request from
+	// any other goroutine (see proactive nudge in proactive.go).
+	Inject *RoleMsg
 }
 
 type MultimodalToolResp struct {

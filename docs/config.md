@@ -61,6 +61,41 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
 #### AssistantRole (`"assistant"`)
 - The role identifier for assistant responses in the conversation.
 
+### Autostart & Proactive Mode
+
+#### DefaultCard (`""`)
+- Character card to load at startup when `-card` is not passed (both TUI and
+  CLI modes). Relative paths resolve against the `config.toml` directory.
+  Example: `DefaultCard = "sysprompts/gemma-chan.json"` — then a bare `gf-lt
+  -continue` starts that character.
+
+#### -daemon flag (CLI)
+- `gf-lt -cli -daemon -continue` keeps running after stdin closes, instead of
+  exiting. Combined with `DefaultCard` this is the autostart/daemon mode: the
+  character stays loaded in the background (e.g. via `gf-lt.service`, a
+  systemd user unit included in the repo) and speaks proactively (below).
+
+#### [Proactive]
+- While idle, the bot periodically nudges herself to start the conversation
+  ("hmm... it's been a little while since I last talked to {{user}}...").
+  The nudge is a hidden round: no user message is shown, she simply continues
+  as if she thought of it herself. Her reply goes through the normal output
+  path — journal/stdout in CLI, TTS if `TTS_ENABLED`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `Enabled` | `false` | master switch |
+| `Interval` | `"10m"` | base wait between nudges, jittered to [0.75x, 1.25x) so it never feels metronomic |
+| `FirstAfter` | `"90s"` | wait after startup before the first nudge |
+| `MinIdle` | `"90s"` | she must have been quiet this long (no round in flight) |
+| `Style` | `"think"` | `think` = inject an assistant think-block and resume (she continues her own thought); `tool` = inject a tool-role line; `user` = inject a user-role line (least seamless) |
+| `MaxPerDay` | `8` | per-day cap on nudges (0 = unlimited) |
+| `Messages` | built-in | optional override list of nudge prompts; `{{user}}` / `{{char}}` are substituted |
+
+Gates: never nudges while a round is in flight, in mission mode, or in live
+STT mode. Nudges are logged with `msg="proactive nudge sent"` — see
+`journalctl --user -u gf-lt -g "proactive"` for the daemon.
+
 ### Display and Logging Settings
 
 #### ShowSys (`true`)
