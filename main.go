@@ -357,8 +357,8 @@ func handleCLICommand(msg string) bool {
 			fmt.Println("Cannot delete while bot is responding.")
 			return true
 		}
-		if len(chatBody.Messages) == 0 {
-			fmt.Println("No messages to delete.")
+		if len(chatBody.Messages) <= 1 {
+			fmt.Println("Cannot delete the system prompt.")
 			return true
 		}
 		popConversationUnit()
@@ -707,11 +707,9 @@ func missionMessageLoop(m *mission.Mission, checkpointPath string, startTime tim
 					return
 				}
 			}
-			// Continue conversation - ask for next action
+			// Continue conversation - ask for next action. chatRound's FormMsg
+			// appends the user message; don't add it to chatBody here as well.
 			m.AddToConversation("user", "Continue working on the issue. What is your next step?")
-			chatBody.Messages = append(chatBody.Messages, models.RoleMsg{
-				Role: cfg.UserRole, Content: "Continue working on the issue. What is your next step?",
-			})
 			chatRoundChan <- &models.ChatRoundReq{Role: cfg.UserRole, UserMsg: "Continue working on the issue. What is your next step?"}
 		case <-ctx.Done():
 			m.Log("Mission interrupted")

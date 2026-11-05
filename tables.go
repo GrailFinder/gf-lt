@@ -249,6 +249,10 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 			showToast("card updated", path.Base(cc.FilePath))
 			return
 		case "move sysprompt onto 1st msg":
+			if len(chatBody.Messages) < 2 {
+				showToast("error", "chat needs a system prompt and a first message")
+				return
+			}
 			chatBody.Messages[1].Content = chatBody.Messages[0].Content + chatBody.Messages[1].Content
 			chatBody.Messages[0].Content = tools.RpDefenitionSysMsg
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))

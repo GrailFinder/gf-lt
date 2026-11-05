@@ -970,7 +970,7 @@ func initTUI() {
 		}
 		if event.Key() == tcell.KeyF2 && !botRespMode.Load() {
 			// regen last msg
-			if len(chatBody.Messages) == 0 {
+			if len(chatBody.Messages) <= 1 {
 				showToast("info", "no messages to regenerate")
 				return nil
 			}
@@ -996,8 +996,8 @@ func initTUI() {
 				colorText()
 				return nil
 			}
-			if len(chatBody.Messages) == 0 {
-				showToast("info", "no messages to delete")
+			if len(chatBody.Messages) <= 1 {
+				showToast("info", "cannot delete the system prompt")
 				return nil
 			}
 			popConversationUnit()
@@ -1051,6 +1051,7 @@ func initTUI() {
 			editMode = false
 			idx := lastNonStampIndex(chatBody.Messages)
 			if idx < 0 {
+				showToast("info", "no messages to copy")
 				return nil
 			}
 			m := chatBody.Messages[idx]
@@ -1291,7 +1292,8 @@ func initTUI() {
 			// INFO: continue bot/text message
 			// without new role
 			idx := lastNonStampIndex(chatBody.Messages)
-			if idx < 0 {
+			if idx < 1 {
+				showToast("info", "no message to continue")
 				return nil
 			}
 			lastRole := chatBody.Messages[idx].Role

@@ -177,6 +177,11 @@ func (m *IssueManager) MoveIssue(id string, fromStatus, toStatus IssueStatus) er
 
 	issue.MoveStatus(toStatus)
 
+	data, err = json.MarshalIndent(issue, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal issue JSON: %w", err)
+	}
+
 	if err := os.WriteFile(toPath, data, 0644); err != nil {
 		return fmt.Errorf("failed to write to new location: %w", err)
 	}

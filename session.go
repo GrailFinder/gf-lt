@@ -101,14 +101,25 @@ func importChat(filename string) error {
 	if err := json.Unmarshal(data, &messages); err != nil {
 		return err
 	}
+	if len(messages) == 0 {
+		return errors.New("imported chat has no messages")
+	}
 	activeChatName = filepath.Base(filename)
 	if _, ok := chatMap[activeChatName]; !ok {
 		addNewChat(activeChatName)
 	}
 	chatBody.Messages = messages
-	cfg.AssistantRole = messages[1].Role
-	if cfg.AssistantRole == cfg.UserRole {
-		cfg.AssistantRole = messages[2].Role
+	// Pick the assistant role the same way the old code intended, but tolerate
+	// chats that only have a system message or lack a usable third message.
+	assistantRole := ""
+	if len(messages) > 1 {
+		assistantRole = messages[1].Role
+	}
+	if assistantRole == cfg.UserRole && len(messages) > 2 {
+		assistantRole = messages[2].Role
+	}
+	if assistantRole != "" && assistantRole != cfg.UserRole {
+		cfg.AssistantRole = assistantRole
 	}
 	return nil
 }

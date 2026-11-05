@@ -1589,7 +1589,7 @@ func rollReqToRollResult(rr string) string {
 		return ""
 	}
 	maxNum, err := strconv.ParseInt(res[1], 10, 64)
-	if err != nil {
+	if err != nil || maxNum < 1 {
 		return ""
 	}
 	roll := rand.Int64N(maxNum) + 1
