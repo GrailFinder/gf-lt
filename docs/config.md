@@ -81,19 +81,50 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
   The nudge is a hidden round: no user message is shown, she simply continues
   as if she thought of it herself. Her reply goes through the normal output
   path — journal/stdout in CLI, TTS if `TTS_ENABLED`.
+- The nudge is stored as a real think block, not pseudo `think`/`/think`
+  markers, so everything that understands thinking applies to it: `Alt+T`
+  collapses it, `StoreThinking = false` drops it, and
+  `StripThinkingFromAPI` keeps it out of later requests.
+- `llama-server` prefills a trailing assistant message by default
+  (`--prefill-assistant`, opt out with `--no-prefill-assistant`), so the model
+  continues right after the injected block and writes her message; no extra
+  request field is needed. A server that treats it as a completed turn (or runs
+  with prefill off) answers it with a fresh turn instead. Either way both turns
+  are consolidated into one assistant message in history, so the round looks
+  like a normal thinking reply.
+- Measured on a 27B with the production template: prefill after a thought that
+  trails off ends the turn immediately in ~7/12 cases (silent nudge). The
+  `ContinueCue` line is what makes the continuation produce a message (~0/12).
+- Nudges are replayed to the server as a normal request, so llama-server's limit
+  of one trailing assistant message matters: consecutive assistant messages are
+  consolidated before every request, which is what keeps the nudge legal.
+- A nudge round that comes back empty (model down, empty answer, thinking only)
+  does not accumulate: the next nudge replaces that unanswered thought instead
+  of appending a second one, so the history never grows a pile of orphans.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `Enabled` | `false` | master switch |
-| `Interval` | `"10m"` | base wait between nudges, jittered to [0.75x, 1.25x) so it never feels metronomic |
+| `Interval` | `"10m"` | minimum gap between nudges, jittered to [0.75x, 1.25x) so it never feels metronomic |
 | `FirstAfter` | `"90s"` | wait after startup before the first nudge |
-| `MinIdle` | `"90s"` | she must have been quiet this long (no round in flight) |
-| `Style` | `"think"` | `think` = inject an assistant think-block and resume (she continues her own thought); `tool` = inject a tool-role line; `user` = inject a user-role line (least seamless) |
+| `MinIdle` | `"10m"` | quiet period the conversation (either side) needs before she starts one — also the retry gap after an unanswered nudge |
+| `Style` | `"think"` | `think` = inject an assistant think block and resume (she reads her own thought and answers it); `tool` = inject a tool-role line; `user` = inject a user-role line (least seamless) |
 | `MaxPerDay` | `8` | per-day cap on nudges (0 = unlimited) |
 | `Messages` | built-in | optional override list of nudge prompts; `{{user}}` / `{{char}}` are substituted |
+| `ContinueCue` | `"Alright, enough thinking. Time to just write the message:"` | appended inside the injected thought. Prefill ends the turn immediately after a thought that trails off (measured ~7/12 silent), so a line that resolves to speak is what turns it into a message; set `""` to disable, or translate it for non-English characters |
+
+Timing: a nudge only fires once the conversation has been quiet for `MinIdle`,
+and the ticker sleeps exactly until that moment instead of nudging on a fixed
+cadence — a short `MinIdle` (the old `90s` default) is what made nudges land in
+the middle of an active session whenever the user paused to read. After a nudge
+the same quiet period applies again (and at least `Interval`), so an unanswered
+nudge is retried every `max(MinIdle, Interval)`.
 
 Gates: never nudges while a round is in flight, in mission mode, or in live
-STT mode. Nudges are logged with `msg="proactive nudge sent"` — see
+STT mode. The gate is re-checked on the chat goroutine too, so a nudge that
+queued up behind a user round is dropped when the user spoke again instead of
+being injected mid-session. Nudges are logged with `msg="proactive nudge sent"`
+(or `msg="proactive nudge dropped"` when one is discarded) — see
 `journalctl --user -u gf-lt -g "proactive"` for the daemon.
 
 ### Display and Logging Settings

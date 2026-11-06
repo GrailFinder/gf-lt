@@ -75,9 +75,11 @@ type ProactiveConfig struct {
 	// MinIdle is how long the bot must have been quiet before a nudge fires (e.g. "90s").
 	MinIdle string `toml:"MinIdle"`
 	// Style selects how the nudge reaches the model:
-	//   - "think" (default): an assistant think block is injected and the round
-	//     resumes from it — she continues her own thought into a message.
-	//     Cleanest history, no tools exposed for that round.
+	//   - "think" (default): a real think block is injected as the last
+	//     assistant message and the round resumes from it. On a chat endpoint
+	//     that is a finished turn, so the model answers it with a new message
+	//     (consolidated into one assistant turn); no tools are exposed for
+	//     that round. Cleanest history.
 	//   - "tool": a tool-role message is injected; she responds to it.
 	//   - "user": the nudge arrives as a plain user message (simplest fallback).
 	Style string `toml:"Style"`
@@ -86,6 +88,24 @@ type ProactiveConfig struct {
 	// Messages optionally overrides the built-in nudge prompts. Templates may
 	// use {{user}} and {{char}}.
 	Messages []string `toml:"Messages"`
+	// ContinueCue is appended to the end of the injected think block. Chat
+	// servers prefill a trailing assistant message, and a thought that trails
+	// off is often followed by an immediate EOS — she stays silent. A line that
+	// resolves to speak ("enough thinking, time to write") makes the
+	// continuation produce an actual message. Localized characters can override
+	// it; set it to "" to disable.
+	ContinueCue *string `toml:"ContinueCue"`
+}
+
+// DefaultContinueCue is used when [Proactive].ContinueCue is unset.
+const DefaultContinueCue = "\nAlright, enough thinking. Time to just write the message:"
+
+// ContinueCueText resolves the cue appended to the injected thought.
+func (p *ProactiveConfig) ContinueCueText() string {
+	if p.ContinueCue == nil {
+		return DefaultContinueCue
+	}
+	return *p.ContinueCue
 }
 
 type Config struct {

@@ -702,6 +702,10 @@ type ChatRoundReq struct {
 	// history mutation on the chat-goroutine side and safe to request from
 	// any other goroutine (see proactive nudge in proactive.go).
 	Inject *RoleMsg
+	// Proactive marks a round started by the proactive nudge rather than by the
+	// user. chatRound drops such a round when the conversation went active while
+	// it waited in chatRoundChan, so a nudge never lands mid-session.
+	Proactive bool
 }
 
 type MultimodalToolResp struct {

@@ -80,3 +80,38 @@ func TestStripThinkingMultimodal(t *testing.T) {
 		t.Fatalf("image part lost: %d parts", len(stripped.ContentParts))
 	}
 }
+
+// A resume round (proactive nudge, Alt+T continue) merges the reply into the
+// last assistant message, which already holds the injected think block. The
+// StoreThinking policy must apply on that path too — it used to be applied only
+// to fresh (non-resume) messages, so a nudge's thinking was always persisted.
+func TestApplyThinkingStorageResumeRound(t *testing.T) {
+	setTestCfg(t)
+	off, on := false, true
+
+	merged := "<think>\nhmm, it's quiet...\n</think>\nthe reply"
+	cfg.StoreThinking = &off
+	if got := applyThinkingStorage(merged); got != "the reply" {
+		t.Errorf("StoreThinking=false kept thinking on a resume round: %q", got)
+	}
+
+	cfg.StoreThinking = &on
+	if got := applyThinkingStorage(merged); got != merged {
+		t.Errorf("StoreThinking=true stripped thinking: %q", got)
+	}
+}
+
+// The nudge's injected block must be removable for the API, i.e. it has to be a
+// real think block rather than pseudo think//think markers.
+func TestNudgeThinkBlockStrippedForAPI(t *testing.T) {
+	setTestCfg(t)
+	old := cfg.StripThinkingFromAPI
+	cfg.StripThinkingFromAPI = true
+	defer func() { cfg.StripThinkingFromAPI = old }()
+
+	req := nudgeRequest("hmm", "think")
+	msg := *req.Inject
+	if got := stripThinkingFromMsg(&msg).GetText(); got != "" {
+		t.Errorf("nudge thought reached the API: %q", got)
+	}
+}

@@ -1251,11 +1251,22 @@ func showSpinnerCLI() {
 }
 
 func chatRound(r *models.ChatRoundReq) error {
+	// A nudge waits in chatRoundChan behind whatever else is queued; if the user
+	// started talking in the meantime, drop it instead of injecting a proactive
+	// message into an active conversation. The ticker applies the same
+	// quiet-period gate — this one covers the race between the two.
+	if r.Proactive && !proactiveIdleReached() {
+		logger.Info("proactive nudge dropped: conversation is active")
+		return nil
+	}
 	interruptResp.Store(false)
 	botRespMode.Store(true)
 	if r.Inject != nil {
 		// Requested from another goroutine (e.g. the proactive nudge); safe
 		// here because chatRound is the only place messages are appended.
+		// If the previous nudge never produced a message, replace its dangling
+		// thought instead of stacking a second one on top of it.
+		dropStaleNudge()
 		chatBody.Messages = append(chatBody.Messages, *r.Inject)
 		logger.Debug("injected msg into chatBody", "role", r.Inject.Role, "len", len(r.Inject.Content))
 	}
@@ -1421,32 +1432,29 @@ out:
 		return nil
 	}
 	if r.Resume {
-		cleanPart := stripOverlappingPrefix(
-			chatBody.Messages[len(chatBody.Messages)-1].Content,
-			respText.String(),
-		)
-		chatBody.Messages[len(chatBody.Messages)-1].Content += cleanPart
-		updatedMsg := chatBody.Messages[len(chatBody.Messages)-1]
-		processedMsg := processMessageTag(&updatedMsg)
-		chatBody.Messages[len(chatBody.Messages)-1] = *processedMsg
-		if msgStats != nil && chatBody.Messages[len(chatBody.Messages)-1].Role != cfg.ToolRole {
-			chatBody.Messages[len(chatBody.Messages)-1].Stats = msgStats
+		// The reply belongs to the last message (proactive nudge / Alt+T
+		// continue prefill it). Applying the StoreThinking policy here too:
+		// the injected part may be a think block and a resume round must
+		// not keep it when the user opted out.
+		last := &chatBody.Messages[len(chatBody.Messages)-1]
+		last.Content += stripOverlappingPrefix(last.Content, respText.String())
+		last.Content = applyThinkingStorage(last.Content)
+		*last = *processMessageTag(last)
+		if msgStats != nil && last.Role != cfg.ToolRole {
+			last.Stats = msgStats
 		}
 	} else {
-		chatBody.Messages[msgIdx].Content = respText.String()
-		// StoreThinking is about persistence/display only; whether thinking goes
-		// to the LLM is StripThinkingFromAPI's business.
-		if !cfg.ShouldStoreThinking() {
-			chatBody.Messages[msgIdx].Content = strings.TrimSpace(
-				models.ThinkRE.ReplaceAllString(chatBody.Messages[msgIdx].Content, ""))
+		msg := &chatBody.Messages[msgIdx]
+		msg.Content = applyThinkingStorage(respText.String())
+		*msg = *processMessageTag(msg)
+		if msgStats != nil && msg.Role != cfg.ToolRole {
+			msg.Stats = msgStats
 		}
-		processedMsg := processMessageTag(&chatBody.Messages[msgIdx])
-		chatBody.Messages[msgIdx] = *processedMsg
-		if msgStats != nil && chatBody.Messages[msgIdx].Role != cfg.ToolRole {
-			chatBody.Messages[msgIdx].Stats = msgStats
-		}
-		stopTTSIfNotForUser(&chatBody.Messages[msgIdx])
+		stopTTSIfNotForUser(msg)
 	}
+	// Remember an unanswered nudge so the next round can replace it; a round
+	// that produced visible text clears the state.
+	trackNudgeOutcome(r.Inject, respText.String())
 	botRespMode.Store(false)
 	cleanChatBody()
 	refreshChatDisplay()
@@ -1505,7 +1513,6 @@ out:
 	return nil
 }
 
-// cleanChatBody removes messages with null or empty content to prevent API issues
 func cleanChatBody() {
 	if chatBody == nil || chatBody.Messages == nil {
 		return
@@ -1514,6 +1521,16 @@ func cleanChatBody() {
 	// /completion msg where part meant for user and other part tool call
 	// chatBody.Messages = cleanToolCalls(chatBody.Messages)
 	chatBody.Messages = consolidateAssistantMessages(chatBody.Messages)
+}
+
+// applyThinkingStorage applies the StoreThinking policy to a finished message.
+// StoreThinking is about persistence/display only; whether thinking goes to the
+// LLM is StripThinkingFromAPI's business (helpfuncs.go: stripThinkingFromMsg).
+func applyThinkingStorage(content string) string {
+	if cfg.ShouldStoreThinking() {
+		return content
+	}
+	return strings.TrimSpace(models.ThinkRE.ReplaceAllString(content, ""))
 }
 
 // convertJSONToMapStringString unmarshals JSON into map[string]interface{} and converts all values to strings.
@@ -1539,7 +1556,14 @@ func convertJSONToMapStringString(jsonStr string) (map[string]string, error) {
 		case nil:
 			result[k] = ""
 		default:
-			result[k] = fmt.Sprintf("%v", val)
+			// arrays/objects: preserve the JSON shape (a %v dump is not parseable
+			// downstream, which breaks MCP servers with array/object args)
+			b, err := json.Marshal(val)
+			if err != nil {
+				result[k] = fmt.Sprintf("%v", val)
+			} else {
+				result[k] = string(b)
+			}
 		}
 	}
 	return result, nil
@@ -1591,7 +1615,14 @@ func unmarshalFuncCall(jsonStr string) (*models.FuncCall, error) {
 		case nil:
 			fc.Args[k] = ""
 		default:
-			fc.Args[k] = fmt.Sprintf("%v", val)
+			// arrays/objects: preserve the JSON shape (a %v dump is not parseable
+			// downstream, which breaks MCP servers with array/object args)
+			b, err := json.Marshal(val)
+			if err != nil {
+				fc.Args[k] = fmt.Sprintf("%v", val)
+			} else {
+				fc.Args[k] = string(b)
+			}
 		}
 	}
 	return fc, nil

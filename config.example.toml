@@ -125,9 +125,13 @@ FSAllowOutOfRoot = true
 # herself. NOTE: keep this [Proactive] table AFTER all top-level keys (TOML).
 [Proactive]
 Enabled = false
-Interval = "10m"     # base wait between nudges (jittered ±25%)
+Interval = "10m"     # min gap between nudges (jittered ±25%)
 FirstAfter = "90s"   # wait after startup before the first nudge
-MinIdle = "90s"      # bot must have been quiet this long
+MinIdle = "20m"      # conversation (either side) must be quiet this long
+                     # before she starts one; also the retry gap
 Style = "think"      # think | tool | user
 MaxPerDay = 8        # 0 = unlimited
+# ContinueCue = "Alright, enough thinking. Time to just write the message:"
+#   appended inside the injected thought: a clue that it is time to speak, so the
+#   prefilled turn produces a message instead of ending immediately. "" disables.
 # Messages = ["my own nudge prompt with {{user}}"]  # optional override

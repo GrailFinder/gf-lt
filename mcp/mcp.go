@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"gf-lt/config"
 	"gf-lt/models"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -156,6 +158,115 @@ func (m *Manager) RegisterToolHandlers(fnMap map[string]tools.FnHandler) {
 	}
 }
 
+// toolInputSchema returns the input schema of the tool with the given name, or
+// nil when the server does not expose it.
+func (s *MCPServer) toolInputSchema(toolName string) any {
+	for i := range s.tools {
+		if s.tools[i].Name == toolName {
+			return s.tools[i].InputSchema
+		}
+	}
+	return nil
+}
+
+// argSchemaTypes maps each argument name to its top-level JSON schema type
+// ("string", "number", "integer", "boolean", "array", "object"), read from
+// the tool's input schema. Union types (["number","string"]) use the first
+// non-string type; unknown arguments are treated as "string".
+func argSchemaTypes(inputSchema any) map[string]string {
+	types := map[string]string{}
+	schemaMap, ok := inputSchema.(map[string]any)
+	if !ok {
+		return types
+	}
+	props, ok := schemaMap["properties"].(map[string]any)
+	if !ok {
+		return types
+	}
+	for name, prop := range props {
+		propMap, ok := prop.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch t := propMap["type"].(type) {
+		case string:
+			types[name] = t
+		case []any:
+			for _, v := range t {
+				if s, ok := v.(string); ok && s != "string" {
+					types[name] = s
+					break
+				}
+			}
+			// union falling back to string-exclusive: treat as string
+			if _, ok := types[name]; !ok {
+				types[name] = "string"
+			}
+		}
+	}
+	return types
+}
+
+// retypeMCPArgs converts the string-typed tool arguments (the model's JSON args
+// are flattened to strings before reaching the MCP layer, see
+// bot.go convertJSONToMapStringString) back into the types declared by the
+// tool's input schema. Typed MCP servers reject string values where the schema
+// declares number/boolean/array, so repairing them here keeps valid calls valid.
+// Values that fail to convert keep their string form; an empty string for a
+// non-string declared type is dropped (treated as omitted, matching omitempty
+// on the server side).
+func retypeMCPArgs(inputSchema any, args map[string]string, logger *slog.Logger) map[string]any {
+	propTypes := argSchemaTypes(inputSchema)
+	mcpArgs := make(map[string]any, len(args))
+	for k, v := range args {
+		switch propTypes[k] {
+		case "number":
+			if v == "" {
+				continue
+			}
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				mcpArgs[k] = f
+				continue
+			}
+			mcpArgs[k] = v
+		case "integer":
+			if v == "" {
+				continue
+			}
+			if i, err := strconv.ParseInt(v, 10, 64); err == nil {
+				mcpArgs[k] = i
+				continue
+			}
+			mcpArgs[k] = v
+		case "boolean":
+			if v == "" {
+				continue
+			}
+			if b, err := strconv.ParseBool(v); err == nil {
+				mcpArgs[k] = b
+				continue
+			}
+			mcpArgs[k] = v
+		case "array", "object":
+			if v == "" {
+				continue
+			}
+			var parsed any
+			if err := json.Unmarshal([]byte(v), &parsed); err == nil {
+				mcpArgs[k] = parsed
+				continue
+			}
+			if logger != nil {
+				logger.Warn("failed to parse structured MCP argument as JSON, sending as string", "arg", k)
+			}
+			mcpArgs[k] = v
+		default:
+			mcpArgs[k] = v
+		}
+	}
+	return mcpArgs
+}
+
 func (m *Manager) callTool(name string, args map[string]string) ([]byte, error) {
 	server, ok := m.toolMap[name]
 	if !ok {
@@ -164,10 +275,7 @@ func (m *Manager) callTool(name string, args map[string]string) ([]byte, error) 
 
 	toolName := strings.TrimPrefix(name, fmt.Sprintf("mcp_%s_", server.name))
 
-	mcpArgs := make(map[string]any)
-	for k, v := range args {
-		mcpArgs[k] = v
-	}
+	mcpArgs := retypeMCPArgs(server.toolInputSchema(toolName), args, m.logger)
 
 	result, err := server.session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      toolName,
