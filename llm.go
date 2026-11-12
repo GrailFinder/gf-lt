@@ -455,7 +455,7 @@ func (op LCPChat) FormMsg(msg, role string, resume bool) (io.Reader, error) {
 	// Update chatBody.Messages with tool guide (persist to stored messages)
 	chatBody.Messages = removeToolGuide(chatBody.Messages)
 	if cfg.ToolUse && !cfg.DisableToolGuide && !resume && role == cfg.UserRole {
-		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ToolSysMsgChat)
+		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ChatToolGuide())
 	}
 	filteredMessages, _ := filterMessagesForCurrentCharacter(chatBody.Messages)
 	// consolidate BEFORE the role mapping below: consolidateAssistantMessages
@@ -658,7 +658,7 @@ func (ds DeepSeekerChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 	// Update chatBody.Messages with tool guide (persist to stored messages)
 	chatBody.Messages = removeToolGuide(chatBody.Messages)
 	if cfg.ToolUse && !cfg.DisableToolGuide && !resume && role == cfg.UserRole {
-		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ToolSysMsgChat)
+		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ChatToolGuide())
 	}
 	filteredMessages, _ := filterMessagesForCurrentCharacter(chatBody.Messages)
 	// consolidate BEFORE the role mapping below (see LCPChat.FormMsg)
@@ -873,7 +873,7 @@ func (or OpenRouterChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 	// Update chatBody.Messages with tool guide (persist to stored messages)
 	chatBody.Messages = removeToolGuide(chatBody.Messages)
 	if cfg.ToolUse && !cfg.DisableToolGuide && !resume && role == cfg.UserRole {
-		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ToolSysMsgChat)
+		chatBody.Messages = prependToolGuide(chatBody.Messages, tools.ChatToolGuide())
 	}
 	filteredMessages, _ := filterMessagesForCurrentCharacter(chatBody.Messages)
 	// consolidate BEFORE the role mapping below (see LCPChat.FormMsg)

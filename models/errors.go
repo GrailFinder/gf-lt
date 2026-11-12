@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -214,6 +215,9 @@ func MultimodalErrorPart(err error) map[string]string {
 // "discard the rest".
 func RenderToolResult(toolName string, out []byte, err error) []byte {
 	if err == nil {
+		if len(bytes.TrimSpace(out)) == 0 {
+			return []byte("(no output)")
+		}
 		return out
 	}
 	var te *ToolError

@@ -64,3 +64,14 @@ func TestRenderedErrorCannotFalsePositiveOnContent(t *testing.T) {
 		t.Errorf("a successful result must not render an error marker: %s", got)
 	}
 }
+
+func TestSuccessfulEmptyResultIsExplicit(t *testing.T) {
+	got := string(RenderToolResult("bash", nil, nil))
+	if got != "(no output)" {
+		t.Errorf("empty successful result should be explicit, got %q", got)
+	}
+	got = string(RenderToolResult("bash", []byte(" \n\t"), nil))
+	if got != "(no output)" {
+		t.Errorf("whitespace-only successful result should be explicit, got %q", got)
+	}
+}

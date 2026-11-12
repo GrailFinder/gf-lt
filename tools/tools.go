@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gf-lt/agent"
 	"gf-lt/config"
@@ -158,6 +159,18 @@ var (
 	cfg                  *config.Config
 	getTokenFunc         func() string
 )
+
+// ChatToolGuide returns the chat tool guide with the session's working
+// directory filled in. Without the actual path the model has to guess where
+// relative commands run, which is how a session ends up doing `cd /home/user`
+// and losing the project it was pointed at.
+func ChatToolGuide() string {
+	if cfg == nil || cfg.FilePickerDir == "" {
+		return ToolSysMsgChat
+	}
+	cwdNote := fmt.Sprintf("Current working directory: %s\nAll relative paths and shell commands resolve here.", cfg.FilePickerDir)
+	return strings.Replace(ToolSysMsgChat, "<tool_guide>\n", "<tool_guide>\n"+cwdNote+"\n", 1)
+}
 
 type Tools struct {
 	cfg                  *config.Config
@@ -457,13 +470,40 @@ func runCmd(args map[string]string) ([]byte, error) {
 func stripBashPrefix(commandStr string) string {
 	rest, ok := strings.CutPrefix(commandStr, "bash ")
 	if !ok {
-		return strings.TrimSpace(strings.Trim(commandStr, "\""))
+		return strings.TrimSpace(stripWrappingQuotes(commandStr))
 	}
 	trimmed := strings.TrimSpace(rest)
 	if trimmed == "-c" || strings.HasPrefix(trimmed, "-c ") || strings.HasPrefix(trimmed, "--") {
 		return commandStr
 	}
-	return strings.TrimSpace(strings.Trim(trimmed, "\""))
+	return strings.TrimSpace(stripWrappingQuotes(trimmed))
+}
+
+// stripWrappingQuotes removes double quotes only when they wrap the whole
+// command. Trimming every leading/trailing quote corrupts valid shell such as
+// `echo "hi"` or `python3 -c "..."` by deleting the closing quote.
+func stripWrappingQuotes(commandStr string) string {
+	if len(commandStr) < 2 || commandStr[0] != '"' || commandStr[len(commandStr)-1] != '"' {
+		return commandStr
+	}
+	// Only unwrap when the first quote closes at the very end. `"a" "b"`
+	// starts and ends with a quote but is two shell words, not a wrapper.
+	escaped := false
+	for i := 1; i < len(commandStr)-1; i++ {
+		c := commandStr[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			return commandStr
+		}
+	}
+	return commandStr[1 : len(commandStr)-1]
 }
 
 // toBytes adapts a string-returning builtin to the handler signature.
@@ -729,14 +769,106 @@ func runInShell(commandStr string) ([]byte, error) {
 	cmd.Env = append(os.Environ(), "GF_LT_SHELL=1")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		// grep's status 1 means "no matches", not a broken command. Reporting
+		// it as a tool failure makes the model retry or change a query that
+		// actually worked, and can hide useful output from the commands before
+		// it in a compound line.
+		if isGrepNoMatch(commandStr, exitCode) {
+			if strings.TrimSpace(string(output)) == "" {
+				return []byte("(grep: no matches)"), nil
+			}
+			out := string(output)
+			if !strings.HasSuffix(out, "\n") {
+				out += "\n"
+			}
+			return []byte(out + "(grep: no matches)"), nil
+		}
+		hint := "the output above says what failed; fix that and re-run"
+		if strings.TrimSpace(string(output)) == "" {
+			hint = "the command exited without output; check its arguments or run it with more verbosity"
+		}
 		return output, &models.ToolError{
 			Code: models.CodeConflict,
-			Msg:  fmt.Sprintf("%s exited with a non-zero status", filepath.Base(shell)),
-			Hint: "the output above says what failed; fix that and re-run",
+			Msg:  fmt.Sprintf("%s exited with status %d", filepath.Base(shell), exitCode),
+			Hint: hint,
 			Err:  err,
 		}
 	}
 	return output, nil
+}
+
+// isGrepNoMatch reports whether a non-zero shell result is grep's normal
+// "nothing matched" status. Only the final command matters because that is the
+// status the shell returns; grep errors (status 2) and matches (status 0) keep
+// their normal handling.
+func isGrepNoMatch(commandStr string, exitCode int) bool {
+	if exitCode != 1 {
+		return false
+	}
+	fields := strings.Fields(lastShellCommand(commandStr))
+	if len(fields) == 0 {
+		return false
+	}
+	switch filepath.Base(fields[0]) {
+	case "grep", "egrep", "fgrep", "rg":
+		return true
+	}
+	return false
+}
+
+// lastShellCommand returns the last command in a shell line, ignoring
+// separators inside quotes. It is only used to classify exit status, so it
+// does not need to be a full shell parser.
+func lastShellCommand(commandStr string) string {
+	start := 0
+	var quote byte
+	escaped := false
+	last := ""
+	for i := 0; i < len(commandStr); i++ {
+		c := commandStr[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '|':
+			last = strings.TrimSpace(commandStr[start:i])
+			if i+1 < len(commandStr) && commandStr[i+1] == '|' {
+				i++
+			}
+			start = i + 1
+		case ';':
+			last = strings.TrimSpace(commandStr[start:i])
+			start = i + 1
+		case '&':
+			if i+1 < len(commandStr) && commandStr[i+1] == '&' {
+				last = strings.TrimSpace(commandStr[start:i])
+				i++
+				start = i + 1
+			}
+		}
+	}
+	if tail := strings.TrimSpace(commandStr[start:]); tail != "" {
+		return tail
+	}
+	return last
 }
 
 // resolveShell picks the shell to run, and whether it needs a -c flag.

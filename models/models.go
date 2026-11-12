@@ -1,10 +1,8 @@
 package models
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -460,35 +458,6 @@ func (m *RoleMsg) RemoveLastImagePart() bool {
 		}
 	}
 	return false
-}
-
-// CreateImageURLFromPath creates a data URL from an image file path
-func CreateImageURLFromPath(imagePath string) (string, error) {
-	// Read the image file
-	data, err := os.ReadFile(imagePath)
-	if err != nil {
-		return "", err
-	}
-	// Determine the image format based on file extension
-	var mimeType string
-	switch {
-	case strings.HasSuffix(strings.ToLower(imagePath), ".png"):
-		mimeType = "image/png"
-	case strings.HasSuffix(strings.ToLower(imagePath), ".jpg"):
-		fallthrough
-	case strings.HasSuffix(strings.ToLower(imagePath), ".jpeg"):
-		mimeType = "image/jpeg"
-	case strings.HasSuffix(strings.ToLower(imagePath), ".gif"):
-		mimeType = "image/gif"
-	case strings.HasSuffix(strings.ToLower(imagePath), ".webp"):
-		mimeType = "image/webp"
-	default:
-		mimeType = "image/jpeg" // default
-	}
-	// Encode to base64
-	encoded := base64.StdEncoding.EncodeToString(data)
-	// Create data URL
-	return fmt.Sprintf("data:%s;base64,%s", mimeType, encoded), nil
 }
 
 type ChatBody struct {

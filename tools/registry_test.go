@@ -116,6 +116,14 @@ func TestTruncateToolResult(t *testing.T) {
 	}
 }
 
+func TestTruncateToolResultKeepsMultimodalPayloadIntact(t *testing.T) {
+	payload := []byte(`{"type":"multimodal_content","parts":[{"type":"text","text":"` + strings.Repeat("a", MaxToolResultBytes+100) + `"}]}`)
+	got := TruncateToolResult("view_img", payload)
+	if string(got) != string(payload) {
+		t.Fatalf("multimodal payload was truncated to %d bytes; it must stay valid JSON", len(got))
+	}
+}
+
 func mustReadFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
