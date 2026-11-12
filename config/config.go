@@ -238,6 +238,13 @@ type Config struct {
 	IssuesDir             string                 `toml:"IssuesDir"`
 	ModelManagement       *ModelManagementConfig `toml:"ModelManagement"`
 	DisableRoll           bool                   `toml:"DisableRoll"`
+	// TimestampMode controls automatic date/time marker messages inserted
+	// before or after each conversational (user/assistant) message:
+	// "off" (default), "before", or "after". The marker is a separate
+	// tool-role message stored in history and shown in the transcript.
+	TimestampMode string `toml:"TimestampMode"`
+	// TimestampFormat is a Go time layout used to render the marker.
+	TimestampFormat string `toml:"TimestampFormat"`
 	// Proactive drives the idle self-nudge ticker (see proactive.go).
 	Proactive ProactiveConfig `toml:"Proactive"`
 	// DefaultCard, if set and no -card flag was passed, is the syscard JSON
@@ -363,9 +370,24 @@ func LoadConfig(fn string) (*Config, error) {
 			config.IssuesDir = resolvePath("./issues", config.ConfigDir)
 		}
 	}
+	// Timestamp markers default to off; accept only the documented modes.
+	config.TimestampMode = strings.ToLower(strings.TrimSpace(config.TimestampMode))
+	switch config.TimestampMode {
+	case "before", "after":
+	default:
+		config.TimestampMode = "off"
+	}
+	if config.TimestampFormat == "" {
+		config.TimestampFormat = DefaultTimestampFormat
+	}
 	// if any value is empty fill with default
 	return config, nil
 }
+
+// DefaultTimestampFormat is the Go time layout used for message timestamp
+// markers when [TimestampFormat] is not set. It matches the bare bracket form
+// used by proactive nudge time markers.
+const DefaultTimestampFormat = "[2006-01-02 15:04]"
 
 // TTSPreset is one selectable text-to-speech model definition.
 type TTSPreset struct {

@@ -54,10 +54,10 @@ var (
 	lastRespStats          *models.ResponseStats
 	// lastRoundEnd is the wall time of the most recent completed round (unix
 	// nanos, 0 = no round yet). The proactive nudge waits MinIdle after this.
-	lastRoundEnd           atomic.Int64
-	outputHandler          OutputHandler
-	cliPrevOutput          string
-	cliRespDone            chan bool
+	lastRoundEnd  atomic.Int64
+	outputHandler OutputHandler
+	cliPrevOutput string
+	cliRespDone   chan bool
 )
 
 type OutputHandler interface {
@@ -392,6 +392,15 @@ func sanitizeToolMessagesForAPI(messages []models.RoleMsg) []models.RoleMsg {
 			}
 		}
 		if m.Role == "tool" && (m.ToolCallID == "" || !known[m.ToolCallID]) {
+			// Proactive time stamps are environment notices, not tool results:
+			// llama.cpp accepts the bare tool role (its template renders it as
+			// a "[tool]: ..." line) and the role is exactly what we want the
+			// model to see. OpenAI-compatible SaaS APIs reject unpaired tool
+			// messages, so they get the ordinary demotion below.
+			if isTimeStampMessage(&m) && isLocalLlamacpp() {
+				out = append(out, m)
+				continue
+			}
 			// Orphan tool result: no assistant tool_call to answer.
 			m.Role = "user"
 			m.ToolCallID = ""
@@ -1267,7 +1276,17 @@ func chatRound(r *models.ChatRoundReq) error {
 		// If the previous nudge never produced a message, replace its dangling
 		// thought instead of stacking a second one on top of it.
 		dropStaleNudge()
-		chatBody.Messages = append(chatBody.Messages, *r.Inject)
+		// The stopwatch runs in message history: a separate tool-role message
+		// holding only the stamp records when her previous turn happened, and
+		// separates the nudge from that message instead of gluing them together
+		// with her earlier reply. When the general TimestampMode feature is on,
+		// it supplies the marker instead, so the nudge does not get two.
+		if r.TimeMarker != "" && timestampMode() == TimestampOff {
+			chatBody.Messages = append(chatBody.Messages, models.RoleMsg{
+				Role: cfg.ToolRole, Content: r.TimeMarker,
+			})
+		}
+		appendChatMessage(*r.Inject, false)
 		logger.Debug("injected msg into chatBody", "role", r.Inject.Role, "len", len(r.Inject.Content))
 	}
 	go showSpinner()
@@ -1295,6 +1314,13 @@ func chatRound(r *models.ChatRoundReq) error {
 	logger.Debug("looking at vars in chatRound", "msg", r.UserMsg, "regen", r.Regen, "resume", r.Resume)
 	msgIdx := len(chatBody.Messages)
 	if !r.Resume {
+		// Add the "before" marker first, then point msgIdx at the assistant
+		// message itself so streaming updates the right entry. In "after" mode
+		// the marker is appended once the turn is known to be complete.
+		if timestampMode() == TimestampBefore && isConversationalRole(botPersona) {
+			chatBody.Messages = append(chatBody.Messages, newTimestampMessage(time.Now()))
+		}
+		msgIdx = len(chatBody.Messages)
 		// Add empty message to chatBody immediately so it persists during Alt+T toggle
 		chatBody.Messages = append(chatBody.Messages, models.RoleMsg{
 			Role: botPersona, Content: "",
@@ -1317,7 +1343,12 @@ func chatRound(r *models.ChatRoundReq) error {
 		}
 		outputHandler.Writef("%s[-:-:b](%d) %s[-:-:-]\n", nl, msgIdx, roleToIcon(botPersona))
 	} else {
-		msgIdx = len(chatBody.Messages) - 1
+		// Continue the last real message, skipping a trailing "after" marker.
+		msgIdx = lastNonStampIndex(chatBody.Messages)
+		if msgIdx < 0 {
+			logger.Error("resume round has no message to continue")
+			return nil
+		}
 	}
 	respText := strings.Builder{}
 	// Variables for handling thinking blocks during streaming
@@ -1436,7 +1467,7 @@ out:
 		// continue prefill it). Applying the StoreThinking policy here too:
 		// the injected part may be a think block and a resume round must
 		// not keep it when the user opted out.
-		last := &chatBody.Messages[len(chatBody.Messages)-1]
+		last := &chatBody.Messages[msgIdx]
 		last.Content += stripOverlappingPrefix(last.Content, respText.String())
 		last.Content = applyThinkingStorage(last.Content)
 		*last = *processMessageTag(last)
@@ -1494,6 +1525,16 @@ out:
 		// Tool was found and executed, subsequent chatRound will signal cliRespDone when complete
 		return nil
 	}
+	// The assistant turn is complete (no tool call will follow), so this is
+	// where the "after" marker belongs. Persist it before signaling completion.
+	if timestampMode() == TimestampAfter {
+		appendAssistantTimestamp()
+		if err := updateStorageChat(activeChatName, chatBody.Messages); err != nil {
+			logger.Warn("failed to update storage", "error", err, "name", activeChatName)
+		}
+		refreshChatDisplay()
+		updateStatusLine()
+	}
 	// No tool call - signal completion now
 	if cfg.CLIMode && cliRespDone != nil {
 		select {
@@ -1505,9 +1546,14 @@ out:
 	// If so, trigger those characters to respond if that char is not controlled by user
 	// perhaps we should have narrator role to determine which char is next to act
 	if cfg.AutoTurn {
-		lastMsg := chatBody.Messages[len(chatBody.Messages)-1]
-		if len(lastMsg.KnownTo) > 0 {
-			triggerPrivateMessageResponses(&lastMsg)
+		// Skip the trailing timestamp marker when looking for the message that
+		// may have been addressed to another character.
+		lastIdx := lastNonStampIndex(chatBody.Messages)
+		if lastIdx >= 0 {
+			lastMsg := chatBody.Messages[lastIdx]
+			if len(lastMsg.KnownTo) > 0 {
+				triggerPrivateMessageResponses(&lastMsg)
+			}
 		}
 	}
 	return nil
@@ -2124,6 +2170,17 @@ func chatToTextSlice(messages []models.RoleMsg, showSys bool) []string {
 			hasToolCalls := len(messages[i].ToolCalls) > 0
 			isToolCall := (messages[i].Role == cfg.AssistantRole && messages[i].ToolCall != nil && messages[i].ToolCall.ID != "") || hasToolCalls
 			isToolResp := (messages[i].Role == cfg.ToolRole || messages[i].Role == "tool") && !messages[i].IsShellCommand
+			// Automatic date/time markers are tool-role notices but are part
+			// of the visible transcript: never fold them into the tool summary.
+			if messages[i].IsTimeStamp {
+				if toolBlockCount > 0 {
+					summary := fmt.Sprintf("[yellow::i][~~%d tool calls and responses~~ (press Ctrl+T to show)][-:-:-]\n", toolBlockCount)
+					result = append(result, summary)
+					toolBlockCount = 0
+				}
+				result = append(result, MsgToText(i, &messages[i]))
+				continue
+			}
 			if isToolCall || isToolResp {
 				toolBlockCount++
 				continue

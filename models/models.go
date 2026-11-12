@@ -111,6 +111,11 @@ type RoleMsg struct {
 	KnownTo         []string       `json:"known_to,omitempty"`
 	Stats           *ResponseStats `json:"stats"`
 	HasContentParts bool           // Flag to indicate which content type to marshal
+	// IsTimeStamp marks an automatic date/time marker message. Such messages
+	// are tool-role notices inserted by the TimestampMode feature; they are
+	// shown in the transcript even when tool messages are collapsed and are
+	// never treated as nudge markers or tool-call results.
+	IsTimeStamp bool `json:"is_time_stamp,omitempty"`
 }
 
 // MarshalJSON implements custom JSON marshaling for RoleMsg
@@ -128,6 +133,7 @@ func (m RoleMsg) MarshalJSON() ([]byte, error) {
 			IsShellCommand bool           `json:"is_shell_command,omitempty"`
 			KnownTo        []string       `json:"known_to,omitempty"`
 			Stats          *ResponseStats `json:"stats,omitempty"`
+			IsTimeStamp    bool           `json:"is_time_stamp,omitempty"`
 		}{
 			Role:           m.Role,
 			Content:        m.ContentParts,
@@ -137,6 +143,7 @@ func (m RoleMsg) MarshalJSON() ([]byte, error) {
 			IsShellCommand: m.IsShellCommand,
 			KnownTo:        m.KnownTo,
 			Stats:          m.Stats,
+			IsTimeStamp:    m.IsTimeStamp,
 		}
 		return json.Marshal(aux)
 	} else {
@@ -150,6 +157,7 @@ func (m RoleMsg) MarshalJSON() ([]byte, error) {
 			IsShellCommand bool           `json:"is_shell_command,omitempty"`
 			KnownTo        []string       `json:"known_to,omitempty"`
 			Stats          *ResponseStats `json:"stats,omitempty"`
+			IsTimeStamp    bool           `json:"is_time_stamp,omitempty"`
 		}{
 			Role:           m.Role,
 			Content:        m.Content,
@@ -159,6 +167,7 @@ func (m RoleMsg) MarshalJSON() ([]byte, error) {
 			IsShellCommand: m.IsShellCommand,
 			KnownTo:        m.KnownTo,
 			Stats:          m.Stats,
+			IsTimeStamp:    m.IsTimeStamp,
 		}
 		return json.Marshal(aux)
 	}
@@ -176,6 +185,7 @@ func (m *RoleMsg) UnmarshalJSON(data []byte) error {
 		IsShellCommand bool           `json:"is_shell_command,omitempty"`
 		KnownTo        []string       `json:"known_to,omitempty"`
 		Stats          *ResponseStats `json:"stats,omitempty"`
+		IsTimeStamp    bool           `json:"is_time_stamp,omitempty"`
 	}
 	if err := json.Unmarshal(data, &structured); err == nil && len(structured.Content) > 0 {
 		m.Role = structured.Role
@@ -186,6 +196,7 @@ func (m *RoleMsg) UnmarshalJSON(data []byte) error {
 		m.IsShellCommand = structured.IsShellCommand
 		m.KnownTo = structured.KnownTo
 		m.Stats = structured.Stats
+		m.IsTimeStamp = structured.IsTimeStamp
 		m.HasContentParts = true
 		return nil
 	}
@@ -200,6 +211,7 @@ func (m *RoleMsg) UnmarshalJSON(data []byte) error {
 		IsShellCommand bool           `json:"is_shell_command,omitempty"`
 		KnownTo        []string       `json:"known_to,omitempty"`
 		Stats          *ResponseStats `json:"stats,omitempty"`
+		IsTimeStamp    bool           `json:"is_time_stamp,omitempty"`
 	}
 	if err := json.Unmarshal(data, &simple); err != nil {
 		return err
@@ -212,6 +224,7 @@ func (m *RoleMsg) UnmarshalJSON(data []byte) error {
 	m.IsShellCommand = simple.IsShellCommand
 	m.KnownTo = simple.KnownTo
 	m.Stats = simple.Stats
+	m.IsTimeStamp = simple.IsTimeStamp
 	m.HasContentParts = false
 	return nil
 }
@@ -322,6 +335,7 @@ func (m *RoleMsg) Copy() RoleMsg {
 		ToolCall:        tc,
 		ToolCalls:       tcs,
 		IsShellCommand:  m.IsShellCommand,
+		IsTimeStamp:     m.IsTimeStamp,
 	}
 }
 
@@ -706,6 +720,11 @@ type ChatRoundReq struct {
 	// user. chatRound drops such a round when the conversation went active while
 	// it waited in chatRoundChan, so a nudge never lands mid-session.
 	Proactive bool
+	// TimeMarker, if non-empty, is inserted into the assistant message before
+	// the Inject content (see chatRound): a sound-off line like
+	// "Current date/time: ..." so the model knows how long it has been since the
+	// previous turn. Stamped by the proactive nudge.
+	TimeMarker string
 }
 
 type MultimodalToolResp struct {

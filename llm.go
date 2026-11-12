@@ -104,6 +104,7 @@ func filterMessagesForCurrentCharacter(messages []models.RoleMsg) ([]models.Role
 		botPersona = recipient
 	}
 	filtered := filterMessagesForCharacter(messages, botPersona)
+	filtered = onChatLoaded(filtered) // stamps: always tool role (idempotent)
 	return filtered, botPersona
 }
 
@@ -274,7 +275,7 @@ func (lcp LCPCompletion) FormMsg(msg, role string, resume bool) (io.Reader, erro
 			newMsg = models.RoleMsg{Role: role, Content: msg}
 		}
 		newMsg = *processMessageTag(&newMsg)
-		chatBody.Messages = append(chatBody.Messages, newMsg)
+		appendChatMessage(newMsg, true)
 	}
 	// roll block
 	rollReq := models.RollRE.FindString(msg)
@@ -435,7 +436,7 @@ func (op LCPChat) FormMsg(msg, role string, resume bool) (io.Reader, error) {
 		// Clear the global image attachments after processing in this API call
 		pendingImageAttachments = []string{}
 		newMsg = *processMessageTag(&newMsg)
-		chatBody.Messages = append(chatBody.Messages, newMsg)
+		appendChatMessage(newMsg, true)
 		logger.Debug("LCPChat FormMsg: added message to chatBody", "role", newMsg.Role,
 			"content_len", len(newMsg.Content), "message_count_after_add", len(chatBody.Messages))
 	}
@@ -552,7 +553,7 @@ func (ds DeepSeekerCompletion) FormMsg(msg, role string, resume bool) (io.Reader
 	if msg != "" { // otherwise let the bot to continue
 		newMsg := models.RoleMsg{Role: role, Content: msg}
 		newMsg = *processMessageTag(&newMsg)
-		chatBody.Messages = append(chatBody.Messages, newMsg)
+		appendChatMessage(newMsg, true)
 	}
 	// sending description of the tools and how to use them
 	if cfg.ToolUse && !resume && role == cfg.UserRole && !containsToolSysMsg() {
@@ -640,7 +641,7 @@ func (ds DeepSeekerChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 	if msg != "" { // otherwise let the bot continue
 		newMsg := models.RoleMsg{Role: role, Content: msg}
 		newMsg = *processMessageTag(&newMsg)
-		chatBody.Messages = append(chatBody.Messages, newMsg)
+		appendChatMessage(newMsg, true)
 	}
 	// roll block
 	rollReq := models.RollRE.FindString(msg)
@@ -669,11 +670,21 @@ func (ds DeepSeekerChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 		Model:    chatBody.Model,
 		Stream:   chatBody.Stream,
 	}
+	// The first user message after the system/opening turns must be sent with
+	// the standard "user" role. Locate it by role rather than assuming index 1:
+	// timestamp markers shift positions in the slice.
+	firstUserIdx := -1
+	for i := range filteredMessages {
+		if filteredMessages[i].Role == cfg.UserRole {
+			firstUserIdx = i
+			break
+		}
+	}
 	for i := range filteredMessages {
 		strippedMsg := *stripThinkingFromMsg(&filteredMessages[i])
 		switch strippedMsg.Role {
 		case cfg.UserRole:
-			if i == 1 {
+			if i == firstUserIdx {
 				bodyCopy.Messages[i] = strippedMsg
 				bodyCopy.Messages[i].Role = "user"
 			} else {
@@ -737,7 +748,7 @@ func (or OpenRouterCompletion) FormMsg(msg, role string, resume bool) (io.Reader
 	if msg != "" { // otherwise let the bot to continue
 		newMsg := models.RoleMsg{Role: role, Content: msg}
 		newMsg = *processMessageTag(&newMsg)
-		chatBody.Messages = append(chatBody.Messages, newMsg)
+		appendChatMessage(newMsg, true)
 	}
 	// roll block
 	rollReq := models.RollRE.FindString(msg)
@@ -845,7 +856,7 @@ func (or OpenRouterChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 		// Clear the global image attachments after processing in this API call
 		pendingImageAttachments = []string{}
 		newMsg = *processMessageTag(&newMsg)
-		chatBody.Messages = append(chatBody.Messages, newMsg)
+		appendChatMessage(newMsg, true)
 	}
 	// roll block
 	rollReq := models.RollRE.FindString(msg)

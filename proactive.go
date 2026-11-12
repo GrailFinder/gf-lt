@@ -152,16 +152,63 @@ func startProactiveTicker(ctx context.Context) {
 	}
 }
 
+// nudgeTimeMarkLayout is the stamp inserted between her last message and a
+// nudge thought. Deliberately a bare RFC3339-like date+time in brackets: the
+// model needs to know *when* it is, nothing else, and the brackets make it
+// unambiguous as a marker.
+const nudgeTimeMarkLayout = "[2006-01-02 15:04]"
+
+// legacyNudgeTimeMarkPrefix marks the format written by earlier builds
+// ("Current date/time: Mon, Jan 2 15:04 (MST)"); still recognised so existing
+// chats migrate instead of leaving orphan text in the history.
+const legacyNudgeTimeMarkPrefix = "Current date/time: "
+
+// buildNudgeTimeMarker formats the stamp for the current round.
+func buildNudgeTimeMarker() string {
+	return time.Now().Format(nudgeTimeMarkLayout)
+}
+
+// isNudgeTimeMarker reports whether a message is exactly a time stamp: such
+// messages only exist to timestamp her previous turn inside the round prompt.
+// They are kept in the stored history (so the stamp survives restarts),
+// rewritten for the API and excluded from tool-call pattern detection.
+func isNudgeTimeMarker(content string) bool {
+	_, ok := parseNudgeTimeMarker(content)
+	return ok
+}
+
+// parseNudgeTimeMarker recovers the moment a stamp denotes, in either the
+// current or the legacy layout. The legacy form parsed "01:52 (MSK)" as a zone
+// when the layout carried (MST), so its zone suffix is dropped before parsing.
+func parseNudgeTimeMarker(content string) (time.Time, bool) {
+	content = strings.TrimSpace(content)
+	if t, err := time.Parse(nudgeTimeMarkLayout, content); err == nil {
+		return t, true
+	}
+	rest, ok := strings.CutPrefix(content, legacyNudgeTimeMarkPrefix)
+	if !ok {
+		return time.Time{}, false
+	}
+	if i := strings.LastIndex(rest, " ("); i > 0 {
+		rest = rest[:i]
+	}
+	if t, err := time.Parse("Mon, Jan 2 15:04", strings.TrimSpace(rest)); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
 // nudgeRequest builds the round that turns a nudge into a bot-initiated message.
 func nudgeRequest(text, style string) *models.ChatRoundReq {
 	switch style {
 	case "user":
-		return &models.ChatRoundReq{Role: cfg.UserRole, UserMsg: text, Proactive: true}
+		return &models.ChatRoundReq{Role: cfg.UserRole, UserMsg: text, Proactive: true, TimeMarker: buildNudgeTimeMarker()}
 	case "tool":
 		return &models.ChatRoundReq{
-			Role:      cfg.AssistantRole,
-			Inject:    &models.RoleMsg{Role: cfg.ToolRole, Content: text},
-			Proactive: true,
+			Role:       cfg.AssistantRole,
+			Inject:     &models.RoleMsg{Role: cfg.ToolRole, Content: text},
+			Proactive:  true,
+			TimeMarker: buildNudgeTimeMarker(),
 		}
 	default: // "think"
 		// A real think block (models.ThinkRE), not pseudo `think`/`/think`
@@ -180,10 +227,11 @@ func nudgeRequest(text, style string) *models.ChatRoundReq {
 		// ~0/12. It sits inside the block, so it is never shown or spoken.
 		think := "<think>\n" + text + cfg.Proactive.ContinueCueText() + "\n</think>\n"
 		return &models.ChatRoundReq{
-			Role:      cfg.AssistantRole,
-			Resume:    true,
-			Inject:    &models.RoleMsg{Role: cfg.AssistantRole, Content: think},
-			Proactive: true,
+			Role:       cfg.AssistantRole,
+			Resume:     true,
+			Inject:     &models.RoleMsg{Role: cfg.AssistantRole, Content: think},
+			Proactive:  true,
+			TimeMarker: buildNudgeTimeMarker(),
 		}
 	}
 }
@@ -225,26 +273,47 @@ func trackNudgeOutcome(injected *models.RoleMsg, respText string) {
 	}
 }
 
-// dropStaleNudge removes an unanswered nudge from the tail of the last message
-// so a retry replaces it instead of stacking another thought. Must run on the
-// chat goroutine: chatRound is the only writer of chatBody.
+// dropStaleNudge removes an unanswered nudge (and the time stamp that preceded
+// it) from the tail of the history so a retry replaces it instead of stacking
+// another thought — and another stamp — on top. Must run on the chat goroutine:
+// chatRound is the only writer of chatBody.
 func dropStaleNudge() {
 	stale := strings.TrimRight(loadStaleNudge(), "\n")
 	if stale == "" || chatBody == nil || len(chatBody.Messages) == 0 {
 		return
 	}
-	last := &chatBody.Messages[len(chatBody.Messages)-1]
-	content := strings.TrimRight(last.Content, "\n")
-	if !strings.HasSuffix(content, stale) {
-		return // a reply follows it, or the message moved on: leave it alone
+	msgs := chatBody.Messages
+
+	// Stamps left behind by earlier failed attempts sit at the tail when their
+	// thought was already replaced; they carry no information without it.
+	cut := len(msgs)
+	for cut > 0 && msgs[cut-1].Role == cfg.ToolRole && isTimeStampMessage(&msgs[cut-1]) {
+		cut--
 	}
+	if cut == 0 {
+		return // only stamps: leave them to the load-time cleanup
+	}
+
+	content := strings.TrimRight(msgs[cut-1].Content, "\n")
+	if !strings.HasSuffix(content, stale) {
+		return // answered, or the history moved on: leave it alone
+	}
+
 	trimmed := strings.TrimRight(strings.TrimSuffix(content, stale), " \t\r\n")
 	if trimmed == "" {
-		// the message held nothing but that thought: drop it entirely
-		chatBody.Messages = chatBody.Messages[:len(chatBody.Messages)-1]
+		// the message held nothing but that thought: drop it with its stamp
+		cut--
+		// In "before" mode the marker directly above the nudge belongs to it.
+		// In "after" mode that marker belongs to the previous, still-valid
+		// message, so only legacy nudge markers are dropped here.
+		if cut > 0 && msgs[cut-1].Role == cfg.ToolRole && isTimeStampMessage(&msgs[cut-1]) &&
+			(timestampMode() != TimestampAfter || isNudgeStamp(&msgs[cut-1])) {
+			cut--
+		}
 	} else {
-		last.Content = trimmed + "\n"
+		msgs[cut-1].Content = trimmed + "\n"
 	}
+	chatBody.Messages = msgs[:cut]
 	logger.Debug("dropped unanswered nudge before injecting a new one", "len", len(stale))
 	clearStaleNudge()
 }

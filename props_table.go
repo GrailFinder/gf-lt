@@ -156,6 +156,11 @@ func makePropsTable(props map[string]float32) *tview.Table {
 	addListPopupRow("Reasoning effort (OR)", reasoningEfforts, cfg.ReasoningEffort, func(option string) {
 		cfg.ReasoningEffort = option
 	})
+	// Automatic date/time markers around conversational messages.
+	timestampModes := []string{"Off", "Before", "After"}
+	addListPopupRow("Message timestamps", timestampModes, timestampModeLabel(cfg.TimestampMode), func(option string) {
+		cfg.TimestampMode = timestampModeFromLabel(option)
+	})
 	// TTS model presets from [[TTS_PRESETS]]; switching applies immediately.
 	if len(cfg.TTSPresets) > 0 {
 		addListPopupRow("TTS model", ttsPresetNames(), activeTTSPresetName(), func(option string) {
@@ -188,6 +193,11 @@ func makePropsTable(props map[string]float32) *tview.Table {
 		if text != "" {
 			renameUser(cfg.UserRole, text)
 			cfg.UserRole = text
+		}
+	})
+	addInputRow("Timestamp format", cfg.TimestampFormat, func(text string) {
+		if text != "" {
+			cfg.TimestampFormat = text
 		}
 	})
 	// Add property fields (the float32 values)

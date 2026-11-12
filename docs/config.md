@@ -138,6 +138,28 @@ being injected mid-session. Nudges are logged with `msg="proactive nudge sent"`
 #### SysDir (`"sysprompts"`)
 - Directory containing system prompt templates (character cards). Cards may be PNG files with embedded metadata or plain JSON card files. New cards can also be created from the TUI: `Ctrl+S` -> `+ create new card` (see [the RP tutorial](tutorial_rp.md#creating-a-card-inside-gf-lt)).
 
+### Message Timestamps
+
+#### TimestampMode (`"off"`)
+- Automatically insert a date/time marker **before** or **after** each
+  user/assistant message: `"off"`, `"before"`, or `"after"`.
+- The marker is a separate tool-role message (for example
+  `[2026-11-09 14:33]`) stored in history, included in exports, and shown in
+  the transcript even when tool messages are collapsed.
+- Switch it at runtime from the props table (**Ctrl+P** → `Message timestamps`).
+  The props-table choice is session-only; change `config.toml` for a permanent
+  default.
+- Existing history is not retroactively stamped: only messages created while a
+  mode is active get a marker.
+- Assistant messages that emit tool calls are marked only after the whole turn
+  completes, so a marker never sits between a tool call and its result.
+
+#### TimestampFormat (`"[2006-01-02 15:04]"`)
+- Go time layout used to render the marker (see the `time` package layout
+  reference). The default matches the bare bracket format used by proactive
+  nudge timestamps. Editable at runtime from the props table
+  (**Ctrl+P** → `Timestamp format`).
+
 ### Content and Performance Settings
 
 #### ChunkLimit (`100000`)

@@ -361,7 +361,7 @@ func handleCLICommand(msg string) bool {
 			fmt.Println("No messages to delete.")
 			return true
 		}
-		chatBody.Messages = chatBody.Messages[:len(chatBody.Messages)-1]
+		popConversationUnit()
 		cliPrevOutput = ""
 		fmt.Println("Last message deleted.")
 	case "/history", "/ls":

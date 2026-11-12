@@ -967,7 +967,7 @@ func initTUI() {
 				showToast("info", "no messages to regenerate")
 				return nil
 			}
-			chatBody.Messages = chatBody.Messages[:len(chatBody.Messages)-1]
+			popConversationUnit()
 			// there is no case where user msg is regenerated
 			// lastRole := chatBody.Messages[len(chatBody.Messages)-1].Role
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
@@ -993,7 +993,7 @@ func initTUI() {
 				showToast("info", "no messages to delete")
 				return nil
 			}
-			chatBody.Messages = chatBody.Messages[:len(chatBody.Messages)-1]
+			popConversationUnit()
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
 			if cfg.TTS_ENABLED {
 				TTSDoneChan <- true
@@ -1042,7 +1042,11 @@ func initTUI() {
 		if event.Key() == tcell.KeyF7 {
 			// copy msg to clipboard
 			editMode = false
-			m := chatBody.Messages[len(chatBody.Messages)-1]
+			idx := lastNonStampIndex(chatBody.Messages)
+			if idx < 0 {
+				return nil
+			}
+			m := chatBody.Messages[idx]
 			msgText := m.GetText()
 			if err := copyToClipboard(msgText); err != nil {
 				logger.Error("failed to copy to clipboard", "error", err)
@@ -1264,10 +1268,10 @@ func initTUI() {
 			TTSDoneChan <- true
 		}
 		if event.Key() == tcell.KeyRune && event.Rune() == '0' && event.Modifiers()&tcell.ModAlt != 0 && cfg.TTS_ENABLED {
-			if len(chatBody.Messages) > 0 {
+			if idx := lastNonStampIndex(chatBody.Messages); idx >= 0 {
 				// Stop any currently playing TTS first
 				TTSDoneChan <- true
-				lastMsg := chatBody.Messages[len(chatBody.Messages)-1]
+				lastMsg := chatBody.Messages[idx]
 				cleanedText := models.CleanText(lastMsg.GetText())
 				if cleanedText != "" {
 					TTSTextChan <- cleanedText
@@ -1279,7 +1283,11 @@ func initTUI() {
 		if event.Key() == tcell.KeyCtrlW {
 			// INFO: continue bot/text message
 			// without new role
-			lastRole := chatBody.Messages[len(chatBody.Messages)-1].Role
+			idx := lastNonStampIndex(chatBody.Messages)
+			if idx < 0 {
+				return nil
+			}
+			lastRole := chatBody.Messages[idx].Role
 			// go chatRound("", lastRole, textView, false, true)
 			chatRoundChan <- &models.ChatRoundReq{Role: lastRole, Resume: true}
 			return nil
@@ -1405,7 +1413,7 @@ func initTUI() {
 				}
 				// add user icon before user msg
 				fmt.Fprintf(textView, "%s[-:-:b](%d) <%s>: [-:-:-]\n%s\n",
-					nl, len(chatBody.Messages), persona, msgText)
+					nl, nextConversationalIndex(), persona, msgText)
 				textArea.SetText("", true)
 				if cfg.AutoScrollEnabled {
 					textView.ScrollToEnd()
@@ -1432,7 +1440,7 @@ func initTUI() {
 							nl = "\n"
 						}
 						fmt.Fprintf(textView, "%s[-:-:b](%d) <%s>: [-:-:-]\n\n",
-							nl, len(chatBody.Messages), persona)
+							nl, nextConversationalIndex(), persona)
 						textArea.SetText("", true)
 						if cfg.AutoScrollEnabled {
 							textView.ScrollToEnd()

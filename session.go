@@ -29,6 +29,56 @@ func historyToSJSON(msgs []models.RoleMsg) (string, error) {
 	return string(data), nil
 }
 
+// onChatLoaded rewrites loaded history before it enters chatBody. Time stamps
+// always belong to the tool role — they are environment notices, not something
+// the user said and not her own turn (an assistant stamp would pair with her
+// previous message, or trigger prefill). General per-message markers are kept
+// verbatim; legacy nudge markers also get the old cleanup: runs of stamps from
+// failed nudges collapse to the newest, and a trailing stamp is dropped.
+// Idempotent.
+func onChatLoaded(msgs []models.RoleMsg) []models.RoleMsg {
+	out := make([]models.RoleMsg, 0, len(msgs))
+	for i := range msgs {
+		m := msgs[i]
+		// General per-message timestamp markers are part of the transcript and
+		// are kept exactly as stored. Only legacy nudge markers get the
+		// collapse/cleanup treatment below.
+		if m.IsTimeStamp {
+			m.Role = cfg.ToolRole
+			out = append(out, m)
+			continue
+		}
+		if isNudgeStamp(&m) {
+			m.Role = cfg.ToolRole
+			if n := len(out); n > 0 &&
+				out[n-1].Role == cfg.ToolRole && isNudgeStamp(&out[n-1]) {
+				out[n-1] = m // consecutive stamps: keep the newest
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	if n := len(out); n > 0 &&
+		out[n-1].Role == cfg.ToolRole && isNudgeStamp(&out[n-1]) {
+		out = out[:n-1] // a stamp with no turn after it is a leftover
+	}
+	// A stamp followed by an assistant message that is nothing but a think
+	// block is a nudge attempt that never produced a message (the model was
+	// down or answered with an empty turn). It carries no conversation, and
+	// keeping it would make the next attempt stack another thought on top of a
+	// restart's worth of them.
+	for len(out) >= 2 {
+		prev, last := out[len(out)-2], out[len(out)-1]
+		thinkingOnly := last.Role == cfg.AssistantRole &&
+			strings.TrimSpace(models.ThinkRE.ReplaceAllString(last.GetText(), "")) == ""
+		if !thinkingOnly || prev.Role != cfg.ToolRole || !isNudgeStamp(&prev) {
+			break
+		}
+		out = out[:len(out)-2]
+	}
+	return out
+}
+
 func exportChat() error {
 	data, err := json.MarshalIndent(chatBody.Messages, "", "  ")
 	if err != nil {
@@ -114,7 +164,12 @@ func loadHistoryChat(chatName string) ([]models.RoleMsg, error) {
 	} else {
 		return nil, fmt.Errorf("card not found for agent: %s", chat.Agent)
 	}
-	return chat.ToHistory()
+	history, err := chat.ToHistory()
+	if err != nil {
+		return nil, err
+	}
+	history = onChatLoaded(history)
+	return history, nil
 }
 
 func loadAgentsLastChat(agent string) ([]models.RoleMsg, error) {
@@ -126,6 +181,7 @@ func loadAgentsLastChat(agent string) ([]models.RoleMsg, error) {
 	if err != nil {
 		return nil, err
 	}
+	history = onChatLoaded(history)
 	if chat.Name == "" {
 		logger.Warn("empty chat name", "id", chat.ID)
 		chat.Name = fmt.Sprintf("%s_%d", chat.Agent, chat.ID)
@@ -144,6 +200,7 @@ func loadChatByCardID(cardID, role string) ([]models.RoleMsg, error) {
 	if err != nil {
 		return nil, err
 	}
+	history = onChatLoaded(history)
 	if chat.Name == "" {
 		logger.Warn("empty chat name", "id", chat.ID)
 		chat.Name = fmt.Sprintf("%s_%d", role, chat.ID)

@@ -32,6 +32,13 @@ SysDir = "sysprompts"     # relative paths resolve against the config.toml direc
 ChunkLimit = 100000
 AutoScrollEnabled = true
 AutoCleanToolCallsFromCtx = false
+# Automatic date/time markers in the conversation: "off" (default), "before",
+# or "after" each user/assistant message. A marker is a separate tool-role
+# message, stored in history and shown in the transcript. Toggle at runtime
+# from the props table (Ctrl+P -> Message timestamps). TimestampFormat is a
+# Go time layout.
+TimestampMode = "off"
+TimestampFormat = "[2006-01-02 15:04]"
 # autostart character: used when -card is not passed (TUI and CLI modes);
 # resolved against the config.toml directory
 DefaultCard = ""
