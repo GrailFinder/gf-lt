@@ -420,6 +420,13 @@ func initTUI() {
 		}
 		return event
 	})
+	// Grow the input as soon as its text changes rather than waiting for the
+	// resize ticker: the TextArea scrolls its first line out of view when the
+	// cursor drops below the still-small box, and doing the layout in the same
+	// frame keeps that from ever being visible.
+	textArea.SetChangedFunc(func() {
+		resizeTextArea()
+	})
 	textView = tview.NewTextView().
 		SetDynamicColors(true).
 		SetRegions(true).
@@ -1573,29 +1580,51 @@ func textAreaContentLines() int {
 // its border) is visible. It returns true when the size actually changed.
 // Must be called from the tview main goroutine.
 func resizeTextArea() bool {
+	if flex == nil || bottomFlex == nil || textArea == nil {
+		return false // Called before initTUI finished (or after teardown).
+	}
 	// Content rows plus two border rows. Keep room for the 2-line placeholder.
-	height := textAreaContentLines() + 2
-	if height < 4 {
-		height = 4
+	want := textAreaContentLines() + 2
+	if want < 4 {
+		want = 4
 	}
 	// Never let the input eat the whole chat view.
-	if _, _, _, screenH := flex.GetInnerRect(); screenH > 0 && height > screenH-4 {
-		height = screenH - 4
+	clamped := false
+	if _, _, _, screenH := flex.GetInnerRect(); screenH > 0 && want > screenH-4 {
+		want = screenH - 4
+		clamped = true
 	}
-	if height == bottomFlexSize {
-		return false
+	changed := false
+	if want != bottomFlexSize {
+		bottomFlexSize = want
+		flex.ResizeItem(bottomFlex, bottomFlexSize, 0)
+		changed = true
 	}
-	bottomFlexSize = height
-	flex.ResizeItem(bottomFlex, bottomFlexSize, 0)
-	return true
+	// tview's TextArea scrolls itself down when the cursor drops below its
+	// bottom row. Here the box grows to fit the text, but that growth lags
+	// behind the keystroke by a tick, so the TextArea scrolls the first line
+	// out of view and then keeps the stale offset even once the box is tall
+	// enough again. When all the text fits, pin the view to the top; the
+	// offset must be left alone only in the clamped case, where the internal
+	// scroll is what keeps the cursor visible.
+	if !clamped {
+		if row, column := textArea.GetOffset(); row != 0 || column != 0 {
+			textArea.SetOffset(0, 0)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func startTAResizeTicker() {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for range ticker.C {
-		app.QueueUpdate(func() {
-			resizeTextArea()
+		// Draw, don't just resize: fixing the scroll offset only has an effect
+		// once the widget is drawn again.
+		app.QueueUpdateDraw(func() {
+			if resizeTextArea() {
+			}
 		})
 	}
 }
