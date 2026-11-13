@@ -125,7 +125,7 @@ var (
 [yellow]Alt+8[white]: show char img or last picked img
 [yellow]Alt+9[white]: warm up (load) selected llama.cpp model
 [yellow]Alt+t[white]: toggle thinking blocks visibility (collapse/expand <think> blocks)
-[yellow]Ctrl+t[white]: toggle tool call/response visibility (collapse/expand tool calls and non-shell tool responses)
+[yellow]Ctrl+t[white]: toggle tool call/response visibility (collapsed mode shows last tool, args and output preview)
 [yellow]Alt+i[white]: show colorscheme selection popup
 [yellow]Alt+p[white]: show images from current chat (preview, attach to next msg)
 [yellow]Alt+x[white]: clear the text area input

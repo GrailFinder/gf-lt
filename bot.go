@@ -2158,10 +2158,20 @@ func findCall(msg, toolCall string) bool {
 }
 
 func chatToTextSlice(messages []models.RoleMsg, showSys bool) []string {
-	// When hidden, collect tool count, otherwise build full result
+	// When hidden, collect tool count and a compact preview, otherwise build
+	// full result.
 	if !toolModeShown.Load() {
 		var toolBlockCount int
+		var preview toolChainPreview
 		var result []string
+		flush := func() {
+			if toolBlockCount == 0 {
+				return
+			}
+			result = append(result, formatToolChainSummary(toolBlockCount, preview))
+			toolBlockCount = 0
+			preview = toolChainPreview{}
+		}
 		for i := range messages {
 			// Skip system msg when showSys is false (silently, no flush)
 			if !showSys && messages[i].Role == "system" {
@@ -2173,31 +2183,26 @@ func chatToTextSlice(messages []models.RoleMsg, showSys bool) []string {
 			// Automatic date/time markers are tool-role notices but are part
 			// of the visible transcript: never fold them into the tool summary.
 			if messages[i].IsTimeStamp {
-				if toolBlockCount > 0 {
-					summary := fmt.Sprintf("[yellow::i][~~%d tool calls and responses~~ (press Ctrl+T to show)][-:-:-]\n", toolBlockCount)
-					result = append(result, summary)
-					toolBlockCount = 0
-				}
+				flush()
 				result = append(result, MsgToText(i, &messages[i]))
 				continue
 			}
 			if isToolCall || isToolResp {
 				toolBlockCount++
+				if isToolCall {
+					recordToolCallPreview(&preview, &messages[i])
+				}
+				if isToolResp {
+					preview.recordOutput(messages[i].GetText())
+				}
 				continue
 			}
 			// Current message is not a tool message - flush any pending block summary
-			if toolBlockCount > 0 {
-				summary := fmt.Sprintf("[yellow::i][~~%d tool calls and responses~~ (press Ctrl+T to show)][-:-:-]\n", toolBlockCount)
-				result = append(result, summary)
-				toolBlockCount = 0
-			}
+			flush()
 			result = append(result, MsgToText(i, &messages[i]))
 		}
 		// Flush any remaining block at the end
-		if toolBlockCount > 0 {
-			summary := fmt.Sprintf("[yellow::i][~~%d tool calls and responses~~ (press Ctrl+T to show)][-:-:-]\n", toolBlockCount)
-			result = append(result, summary)
-		}
+		flush()
 		return result
 	}
 	// Expanded mode - show all tool calls and responses in full detail
@@ -2240,6 +2245,92 @@ func chatToTextSlice(messages []models.RoleMsg, showSys bool) []string {
 		resp[i] = MsgToText(i, &messages[i])
 	}
 	return resp
+}
+
+type toolChainPreview struct {
+	hasCall   bool
+	name      string
+	args      string
+	hasOutput bool
+	output    string
+}
+
+func (p *toolChainPreview) recordCall(name, args string) {
+	if name == "" && args == "" {
+		return
+	}
+	p.hasCall = true
+	p.name = name
+	p.args = args
+}
+
+func (p *toolChainPreview) recordOutput(text string) {
+	p.hasOutput = true
+	p.output = text
+}
+
+// recordToolCallPreview keeps the last call in the block, which is the one the
+// user is most likely watching for while the chain is hiding.
+func recordToolCallPreview(preview *toolChainPreview, m *models.RoleMsg) {
+	if len(m.ToolCalls) > 0 {
+		for _, tc := range m.ToolCalls {
+			preview.recordCall(tc.FuncCall.Name, tc.FuncCall.Args)
+		}
+		return
+	}
+	if m.ToolCall != nil {
+		preview.recordCall(m.ToolCall.FuncCall.Name, m.ToolCall.FuncCall.Args)
+	}
+}
+
+func formatToolChainSummary(count int, preview toolChainPreview) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[yellow::i][~~%d tool calls and responses~~ (press Ctrl+T to show)][-:-:-]", count)
+
+	var details []string
+	if preview.hasCall {
+		name := preview.name
+		if name == "" {
+			name = "(unknown)"
+		}
+		details = append(details, "last tool: "+tview.Escape(name))
+		args := preview.args
+		if args == "" {
+			args = "(none)"
+			details = append(details, "args: "+args)
+		} else {
+			details = append(details, "args: "+previewText(args, 40))
+		}
+	}
+	if preview.hasOutput {
+		out := strings.TrimSpace(preview.output)
+		if out == "" {
+			details = append(details, "output: (empty)")
+		} else {
+			details = append(details, "output: "+previewText(out, 80))
+		}
+	}
+	if len(details) > 0 {
+		b.WriteString("\n[gray]")
+		b.WriteString(strings.Join(details, " | "))
+		b.WriteString("[-:-:-]")
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// previewText flattens whitespace and truncates by runes so a preview never
+// breaks UTF-8 or injects tview color tags.
+func previewText(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) > limit {
+		text = string(runes[:limit]) + "…"
+	}
+	return tview.Escape(text)
 }
 
 func chatToText(messages []models.RoleMsg, showSys bool) string {
