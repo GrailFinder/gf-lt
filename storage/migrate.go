@@ -39,6 +39,13 @@ func (p *ProviderSQL) Migrate() error {
 			}
 			err := p.executeMigration(migrationsDir, file.Name())
 			if err != nil {
+				// Migrations are re-run on every start, so DDL SQLite cannot spell
+				// idempotently (ALTER TABLE ADD COLUMN has no IF NOT EXISTS) fails
+				// again on the second boot. That means "already applied", not broken.
+				if isAlreadyApplied(err) {
+					p.logger.Debug("Skipping migration - already applied", "file", file.Name(), "reason", err)
+					continue
+				}
 				p.logger.Error("Failed to execute migration %s: %v", file.Name(), err)
 				return fmt.Errorf("failed to execute migration %s: %w", file.Name(), err)
 			}
@@ -46,6 +53,17 @@ func (p *ProviderSQL) Migrate() error {
 	}
 	p.logger.Debug("All migrations executed successfully!")
 	return nil
+}
+
+// isAlreadyApplied reports whether a migration error means the change is
+// already in place rather than that it broke.
+func isAlreadyApplied(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate column name") ||
+		strings.Contains(msg, "already exists")
 }
 
 func (p *ProviderSQL) executeMigration(migrationsDir fs.FS, fileName string) error {

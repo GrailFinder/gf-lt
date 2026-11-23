@@ -2380,6 +2380,7 @@ func addNewChat(chatName string) {
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 		Agent:     cardID,
+		Cwd:       currentWorkDir(),
 	}
 	if chatName == "" {
 		chatName = fmt.Sprintf("%d_%s", chat.ID, cfg.AssistantRole)
@@ -2507,6 +2508,7 @@ func startNewCLIChat() []models.RoleMsg {
 		UpdatedAt: time.Now(),
 		Msgs:      "",
 		Agent:     cardID,
+		Cwd:       currentWorkDir(),
 	}
 	activeChatName = newChat.Name
 	chatMap[newChat.Name] = newChat

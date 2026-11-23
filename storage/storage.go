@@ -72,13 +72,16 @@ func (p ProviderSQL) GetLastChatByAgent(agent string) (*models.Chat, error) {
 
 // https://sqlite.org/lang_upsert.html
 // on conflict was added
+// cwd is only written when the stored one is still empty: it records where the
+// chat was *started*, so resuming an old chat must not move it to today's dir.
 func (p ProviderSQL) UpsertChat(chat *models.Chat) (*models.Chat, error) {
 	// Prepare the SQL statement
 	query := `
-        INSERT INTO chats (id, name, msgs, agent, created_at, updated_at)
-	VALUES (:id, :name, :msgs, :agent, :created_at, :updated_at)
+        INSERT INTO chats (id, name, msgs, agent, cwd, created_at, updated_at)
+	VALUES (:id, :name, :msgs, :agent, :cwd, :created_at, :updated_at)
 	ON CONFLICT(id) DO UPDATE SET msgs=excluded.msgs,
-	updated_at=excluded.updated_at
+	updated_at=excluded.updated_at,
+	cwd=CASE WHEN cwd = '' THEN excluded.cwd ELSE cwd END
         RETURNING *;`
 	stmt, err := p.db.PrepareNamed(query)
 	if err != nil {

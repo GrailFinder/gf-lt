@@ -8,6 +8,7 @@ import (
 	"image"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -69,27 +70,64 @@ func writeCardFile(cc *models.CharCard, userName string) error {
 	return pngmeta.WriteToPng(cc.ToSpec(userName), cc.FilePath, cc.FilePath)
 }
 
-func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
-	actions := []string{"load", "rename", "delete", "update card", "move sysprompt onto 1st msg", "new_chat_from_card", "import json"}
-	chatList := make([]string, len(chatMap))
-	i := 0
-	for name := range chatMap {
-		chatList[i] = name
-		i++
+// chatTableDirOnly remembers the F1 chat table's "only chats started in this
+// directory" filter, so the choice survives reopening the table.
+var chatTableDirOnly bool
+
+// shortDir renders a chat's recorded working directory compactly: $HOME becomes
+// ~ and overlong paths keep their tail (the specific part).
+func shortDir(dir string, maxRunes int) string {
+	if dir == "" {
+		return "?"
 	}
-	// Sort chatList by UpdatedAt field in descending order (most recent first)
-	for i := 0; i < len(chatList)-1; i++ {
-		for j := i + 1; j < len(chatList); j++ {
-			if chatMap[chatList[i]].UpdatedAt.Before(chatMap[chatList[j]].UpdatedAt) {
-				// Swap chatList[i] and chatList[j]
-				chatList[i], chatList[j] = chatList[j], chatList[i]
-			}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if dir == home {
+			dir = "~"
+		} else if strings.HasPrefix(dir, home+string(os.PathSeparator)) {
+			dir = "~" + strings.TrimPrefix(dir, home)
 		}
 	}
-	// Add 1 extra row for header
-	rows, cols := len(chatMap)+1, len(actions)+5 // +2 for name, +2 for timestamps, +1 for msg count
+	if maxRunes > 0 {
+		if r := []rune(dir); len(r) > maxRunes {
+			dir = "…" + string(r[len(r)-(maxRunes-1):])
+		}
+	}
+	return dir
+}
+
+// chatTableOrder picks the chats the F1 table shows (dirOnly drops everything
+// started elsewhere) and sorts them by most recent activity.
+func chatTableOrder(chatMap map[string]models.Chat, curDir string, dirOnly bool) []string {
+	chatList := make([]string, 0, len(chatMap))
+	for name, chat := range chatMap {
+		// Without a known current dir the filter would hide everything, so it
+		// degrades to "show all".
+		if dirOnly && curDir != "" && chat.Cwd != curDir {
+			continue
+		}
+		chatList = append(chatList, name)
+	}
+	sort.SliceStable(chatList, func(i, j int) bool {
+		return chatMap[chatList[j]].UpdatedAt.Before(chatMap[chatList[i]].UpdatedAt)
+	})
+	return chatList
+}
+
+// makeChatTable builds the F1 chat table. curDir is the directory gf-lt runs in
+// now; dirOnly hides every chat that was started elsewhere. selectName, when
+// set, puts the cursor back on that chat.
+func makeChatTable(chatMap map[string]models.Chat, curDir string, dirOnly bool, selectName string) *tview.Table {
+	actions := []string{"load", "rename", "delete", "update card", "move sysprompt onto 1st msg", "new_chat_from_card", "import json"}
+	chatList := chatTableOrder(chatMap, curDir, dirOnly)
+	// Add 1 extra row for header. Columns: name, preview, msg count, created,
+	// updated, started-in dir, then one column per action.
+	const dirCol = 5
+	rows, cols := len(chatList)+1, len(actions)+dirCol+1
 	chatActTable := tview.NewTable().
 		SetBorders(true)
+	// No title here: a tview table draws its own cell borders over the top
+	// border, which erases it. Status + key legend live in the bar below the
+	// table (see makeChatPage).
 	// Add header row (row 0)
 	for c := 0; c < cols; c++ {
 		color := tcell.ColorWhite
@@ -105,8 +143,10 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 			headerText = "Created At"
 		case 4:
 			headerText = "Updated At"
+		case dirCol:
+			headerText = "Started In"
 		default:
-			headerText = actions[c-5]
+			headerText = actions[c-dirCol-1]
 		}
 		chatActTable.SetCell(0, c,
 			tview.NewTableCell(headerText).
@@ -152,15 +192,55 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 						SetSelectable(false).
 						SetTextColor(color).
 						SetAlign(tview.AlignCenter))
+			case dirCol:
+				// Started In column: the dir the chat was created in; green when
+				// that is the dir gf-lt is running in now.
+				dir := chatMap[chatList[r]].Cwd
+				dirColor := color
+				cellAttrs := tcell.AttrNone
+				switch {
+				case dir == "":
+					// created before dirs were tracked
+					dirColor = tcell.ColorGray
+				case curDir != "" && dir == curDir:
+					dirColor = tcell.ColorGreen
+					cellAttrs = tcell.AttrBold
+				}
+				chatActTable.SetCell(r+1, c, // +1 to account for header row
+					tview.NewTableCell(shortDir(dir, 32)).
+						SetSelectable(false).
+						SetTextColor(dirColor).
+						SetAttributes(cellAttrs).
+						SetAlign(tview.AlignCenter))
 			default:
 				chatActTable.SetCell(r+1, c, // +1 to account for header row
-					tview.NewTableCell(actions[c-5]). // Adjusted offset to account for new columns
-										SetTextColor(color).
-										SetAlign(tview.AlignCenter))
+					tview.NewTableCell(actions[c-dirCol-1]). // Adjusted offset to account for new columns
+											SetTextColor(color).
+											SetAlign(tview.AlignCenter))
 			}
 		}
 	}
-	chatActTable.Select(1, 0).SetSelectable(true, true).SetFixed(1, 1).SetDoneFunc(func(key tcell.Key) {
+	// A filtered-to-nothing table still needs to say why it is empty.
+	if len(chatList) == 0 {
+		msg := "no chats"
+		if dirOnly && curDir != "" {
+			msg = "no chats started in " + shortDir(curDir, 40) + " — press d to show all"
+		}
+		chatActTable.SetCell(1, 0, tview.NewTableCell(msg).
+			SetSelectable(false).
+			SetTextColor(tcell.ColorYellow))
+	}
+	if len(chatList) > 0 {
+		row := 1
+		for i, name := range chatList {
+			if name == selectName {
+				row = i + 1
+				break
+			}
+		}
+		chatActTable.Select(row, 0)
+	}
+	chatActTable.SetSelectable(true, true).SetFixed(1, 1).SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEsc || key == tcell.KeyF1 || key == tcell.Key('x') {
 			pages.RemovePage(historyPage)
 			return
@@ -169,7 +249,13 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 		// Skip header row (row 0) for selection
 		if row == 0 {
 			// If user clicks on header, just return without action
-			chatActTable.Select(1, column) // Move selection to first data row
+			if len(chatList) > 0 {
+				chatActTable.Select(1, column) // Move selection to first data row
+			}
+			return
+		}
+		// The empty-state row is not a chat.
+		if row-1 >= len(chatList) {
 			return
 		}
 		tc := chatActTable.GetCell(row, column)
@@ -293,15 +379,84 @@ func makeChatTable(chatMap map[string]models.Chat) *tview.Table {
 			return
 		}
 	})
-	// Add input capture to handle 'x' key for closing the table
+	// Add input capture to handle 'x' key for closing the table and 'd' for
+	// toggling the "only chats started in this dir" filter.
 	chatActTable.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
+		if event.Key() != tcell.KeyRune {
+			return event
+		}
+		switch event.Rune() {
+		case 'x':
 			pages.RemovePage(historyPage)
+			return nil
+		case 'd':
+			if curDir == "" {
+				showToast("dir filter", "cannot determine the current directory")
+				return nil
+			}
+			// Keep the cursor on the chat that was selected, if it survives
+			// the filter.
+			selected := ""
+			if row, _ := chatActTable.GetSelection(); row >= 1 && row-1 < len(chatList) {
+				selected = chatList[row-1]
+			}
+			chatTableDirOnly = !dirOnly
+			// AddPage replaces the page of the same name; rebuilding the whole
+			// page keeps the key legend's "d: ..." label in sync.
+			pages.AddPage(historyPage, makeChatPage(chatMap, curDir, chatTableDirOnly, selected), true, true)
 			return nil
 		}
 		return event
 	})
 	return chatActTable
+}
+
+// chatTableKeys is the key legend shown under the chat table: a table has no
+// footer of its own, so the keys get their own bar.
+func chatTableKeys(curDir string, dirOnly bool) string {
+	var parts []string
+	switch {
+	case curDir == "":
+		parts = append(parts, "[yellow]d[white]: filter by start dir (unavailable)")
+	case dirOnly:
+		parts = append(parts, "[yellow]d[white]: back to all dirs")
+	default:
+		// Only worth explaining the colour when chats from other dirs are shown.
+		parts = append(parts,
+			"[yellow]d[white]: only chats started in this dir",
+			"[green]green[white] Started In = started in this dir")
+	}
+	parts = append(parts,
+		"[yellow]x[white]/[yellow]Esc[white]: close",
+		"[yellow]left/right[white]: pick an action column, [yellow]Enter[white]: run it")
+	return strings.Join(parts, " | ")
+}
+
+// chatTableScope describes which chats the table is showing.
+func chatTableScope(curDir string, dirOnly bool) string {
+	if dirOnly && curDir != "" {
+		return "only chats started in " + shortDir(curDir, 40)
+	}
+	return "all dirs"
+}
+
+// makeChatPage wraps the chat table with a bar that carries the table status and
+// the key legend: a table has no footer, and its own title gets overwritten by
+// the cell borders, so the bar is the only place they are readable.
+func makeChatPage(chatMap map[string]models.Chat, curDir string, dirOnly bool, selectName string) *tview.Flex {
+	// The bar's title needs the same filtered list the table shows.
+	shown := len(chatTableOrder(chatMap, curDir, dirOnly))
+	table := makeChatTable(chatMap, curDir, dirOnly, selectName)
+	bar := tview.NewTextView().
+		SetDynamicColors(true).
+		SetText(chatTableKeys(curDir, dirOnly))
+	bar.SetBorder(true).
+		SetTitle(fmt.Sprintf(" chats (%d) — %s ", shown, chatTableScope(curDir, dirOnly))).
+		SetTitleAlign(tview.AlignLeft).
+		SetTitleColor(tcell.ColorYellow)
+	return tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(table, 0, 1, true).
+		AddItem(bar, 4, 0, false) // borders + 2 wrapped legend lines
 }
 
 // nolint:unused

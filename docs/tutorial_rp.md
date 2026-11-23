@@ -99,7 +99,7 @@ Llama.cpp supports swapping models. To load the picked ones, press `Alt+9`.
 #### Sending messages
 
 Type your message in the `input` widget. If it is not focused, switch to it with PgUp/PgDown or click your mouse on it.
-Messages are sent by pressing the `Esc` button.
+Messages are sent by pressing the `Esc` button. When a page is open (chat table, help, file picker, popups) `Esc` closes that page instead of sending.
 For example:
 ```
 I blink slowly, confused "W-where? What happened?"
@@ -188,7 +188,7 @@ If you have enabled `TTS Enabled`, then the LLM response should be read by your 
 
 You can export your chat into a JSON file:
 - `Ctrl+E`: It will create a JSON file: `chat_exports/{chatname}.json`
-- `F1`: Opens the chat table. Chats are stored in an SQLite database (gflt.db). The chat table gives you a number of options (load, delete, update, start new chat, move system prompt into a message, import json).
+- `F1`: Opens the chat table. Chats are stored in an SQLite database (gflt.db). The chat table gives you a number of options (load, delete, update, start new chat, move system prompt into a message, import json). Each chat records the directory gf-lt was started in when the chat was created; that directory is shown in the `Started In` column (green when it is the directory you are running in now, `?` for chats created before this was tracked) and `d` toggles between all chats and only the ones started in the current directory — the choice sticks for the next time you open the table. The keys available on that page are listed in the bar under the table, which also shows how many chats are listed and which filter is active.
 - `F11`: Toggles live conversation mode (auto-send speech transcriptions, barge-in; disables tool use while active).
 - `Ctrl+N`: Prompts for a message index to fork from. Enter a number to fork the chat at that message (preserving all messages up to it). Leave empty and press Enter to start a fresh new chat (re-reads the character card).
 - `Ctrl+S`: Allows you to pick a character card. Chats are saved tied to character cards; by loading a new card you can now act upon the chats of that card.

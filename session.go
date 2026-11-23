@@ -18,6 +18,18 @@ var (
 	chatMap = make(map[string]*models.Chat)
 )
 
+// currentWorkDir is the directory a chat counts as "started in": the process
+// working directory, falling back to the configured picker root.
+func currentWorkDir() string {
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		return wd
+	}
+	if cfg != nil {
+		return cfg.FilePickerDir
+	}
+	return ""
+}
+
 func historyToSJSON(msgs []models.RoleMsg) (string, error) {
 	data, err := json.Marshal(msgs)
 	if err != nil {
@@ -136,6 +148,11 @@ func updateStorageChat(name string, msgs []models.RoleMsg) error {
 	if err != nil {
 		return err
 	}
+	// Backfill legacy chats that were created before the cwd column existed:
+	// the dir they are first resumed in becomes their starting dir.
+	if chat.Cwd == "" {
+		chat.Cwd = currentWorkDir()
+	}
 	chat.UpdatedAt = time.Now()
 	// if new chat will create id
 	_, err = store.UpsertChat(chat)
@@ -240,6 +257,7 @@ func loadOldChatOrGetNew() []models.RoleMsg {
 			CreatedAt: time.Now(),
 			UpdatedAt: time.Now(),
 			Agent:     cardID,
+			Cwd:       currentWorkDir(),
 		}
 		if c, ok := sysMap[cardID]; ok {
 			chat.Name = fmt.Sprintf("%s_%v", c.Role, chat.ID)

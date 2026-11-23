@@ -270,6 +270,7 @@ func startNewChat(keepSysP bool) {
 		// actual chat history (messages) would be parsed then
 		Msgs:  "",
 		Agent: cardID,
+		Cwd:   currentWorkDir(),
 	}
 	activeChatName = newChat.Name
 	chatMap[newChat.Name] = newChat
@@ -303,6 +304,7 @@ func forkChat(forkIndex int) {
 		UpdatedAt: time.Now(),
 		Msgs:      "",
 		Agent:     cardID,
+		Cwd:       currentWorkDir(),
 	}
 	activeChatName = newChat.Name
 	chatMap[newChat.Name] = newChat

@@ -31,6 +31,18 @@ func isFullScreenPageActive() bool {
 	return name != "main"
 }
 
+// pageOwnsKeys reports whether the front page handles its own keys, so the
+// global bindings on the main page must stay out of the way. Every full-screen
+// page (chat table, help, file picker, popups) closes itself on Esc; toasts are
+// excluded because they are transient overlays that dismiss themselves.
+func pageOwnsKeys() bool {
+	if pages == nil {
+		return false
+	}
+	name, _ := pages.GetFrontPage()
+	return name != "" && name != "main" && !strings.HasPrefix(name, "toast-")
+}
+
 var (
 	pages                  *tview.Pages
 	textArea               *tview.TextArea
@@ -82,9 +94,9 @@ var (
 	bottomFlexSize = 4
 	// help text
 	helpText = `
-[yellow]Esc[white]: send msg
+[yellow]Esc[white]: send msg; while a page/table is open it closes that page instead
 [yellow]PgUp/Down[white]: switch focus between input and chat widgets
-[yellow]F1[white]: manage chats (load/rename/delete/import json)
+[yellow]F1[white]: manage chats (load/rename/delete/import json; in the table d: only chats started in this dir)
 [yellow]F2[white]: regen last
 [yellow]F3[white]: delete last msg
 [yellow]F4[white]: edit msg
@@ -140,6 +152,7 @@ var (
 
 === tables (chat history, agent pick, file pick, properties) ===
 [yellow]x[white]: to exit the table page
+[yellow]d[white]: (in chat history table) toggle between all chats and only the ones started in the current directory; the dir each chat was started in is shown in the "Started In" column
 
 === filepicker ===
 [yellow]s[white]: (in file picker) set current dir as FilePickerDir
@@ -385,6 +398,13 @@ func initTUI() {
 			pages.SwitchToPage("main")
 		})
 	confirmModal.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		// Esc means "No": it belongs to the modal now that the global bindings
+		// let an open page handle its own keys.
+		if event.Key() == tcell.KeyEscape {
+			currentConfirmResultCh <- false
+			pages.SwitchToPage("main")
+			return nil
+		}
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
 			case 'y', 'Y':
@@ -785,6 +805,10 @@ func initTUI() {
 	searchField = tview.NewInputField().
 		SetPlaceholder("Search... (Enter: search)").
 		SetDoneFunc(func(key tcell.Key) {
+			if key == tcell.KeyEscape {
+				hideSearchBar()
+				return
+			}
 			if key == tcell.KeyEnter {
 				term := searchField.GetText()
 				if term == "" {
@@ -838,7 +862,7 @@ func initTUI() {
 	//
 	imgView = tview.NewImage()
 	imgView.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyEnter {
+		if event.Key() == tcell.KeyEnter || event.Key() == tcell.KeyEscape {
 			pages.RemovePage(imgPage)
 			return event
 		}
@@ -962,8 +986,10 @@ func initTUI() {
 				// nameList[i] = chat.Name
 				chatMap[chat.Name] = chat
 			}
-			chatActTable := makeChatTable(chatMap)
-			pages.AddPage(historyPage, chatActTable, true, true)
+			// curDir lets the table show where each chat was started and filter
+			// to this directory (press d in the table to toggle).
+			curDir := currentWorkDir()
+			pages.AddPage(historyPage, makeChatPage(chatMap, curDir, chatTableDirOnly, ""), true, true)
 			colorText()
 			updateStatusLine()
 			return nil
@@ -1385,6 +1411,13 @@ func initTUI() {
 			go warmUpModel()
 			showToast("model warmup", "loading model: "+chatBody.Model)
 			return nil
+		}
+		// Esc belongs to the open page (chat table, help, file picker, popup): each
+		// of them closes itself with it. Falling through to the send-message
+		// binding below would post the input box contents — or pop the "empty
+		// message?" confirm — from behind the page you are looking at.
+		if event.Key() == tcell.KeyEscape && pageOwnsKeys() {
+			return event
 		}
 		// cannot send msg in editMode or botRespMode
 		if event.Key() == tcell.KeyEscape && !editMode && !botRespMode.Load() {

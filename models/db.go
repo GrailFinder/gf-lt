@@ -10,6 +10,7 @@ type Chat struct {
 	Name      string    `db:"name" json:"name"`
 	Msgs      string    `db:"msgs" json:"msgs"` // []RoleMsg to string json
 	Agent     string    `db:"agent" json:"agent"`
+	Cwd       string    `db:"cwd" json:"cwd"` // dir the chat was started in ("" before it was tracked)
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
 	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
 }

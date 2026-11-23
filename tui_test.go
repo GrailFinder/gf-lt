@@ -73,3 +73,38 @@ func TestResizeTextAreaKeepsOffsetWhenClamped(t *testing.T) {
 		t.Fatalf("text area row offset = %d, want 5 (scroll must survive while clamped)", row)
 	}
 }
+
+// TestPageOwnsKeys covers the Esc routing: while a full-screen page is open, Esc
+// must reach that page (it closes itself) instead of the main Esc binding, which
+// would send the input box contents to the LLM from behind the page.
+func TestPageOwnsKeys(t *testing.T) {
+	oldPages := pages
+	t.Cleanup(func() { pages = oldPages })
+
+	// Nothing initialised yet (unit tests run without initTUI).
+	pages = nil
+	if pageOwnsKeys() {
+		t.Fatal("no pages: nothing should own the keys")
+	}
+
+	pages = tview.NewPages()
+	if pageOwnsKeys() {
+		t.Fatal("no page added: nothing should own the keys")
+	}
+	pages.AddPage("main", tview.NewBox(), true, true)
+	if pageOwnsKeys() {
+		t.Fatal("the main page must not own the keys")
+	}
+
+	// The chat table and other full-screen pages close themselves on Esc.
+	pages.AddPage(historyPage, tview.NewBox(), true, true)
+	if !pageOwnsKeys() {
+		t.Fatal("an open full-screen page must own the keys")
+	}
+
+	// A toast is a transient overlay: it must not swallow the main bindings.
+	pages.AddPage("toast-123", tview.NewBox(), true, true)
+	if pageOwnsKeys() {
+		t.Fatal("a toast overlay must not own the keys")
+	}
+}

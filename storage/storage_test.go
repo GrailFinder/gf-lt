@@ -109,6 +109,7 @@ func TestChatHistory(t *testing.T) {
 	    name TEXT NOT NULL,
 	    msgs TEXT NOT NULL, 
 	    agent TEXT NOT NULL,
+	    cwd TEXT NOT NULL DEFAULT '',
 	    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);`)
@@ -151,6 +152,31 @@ func TestChatHistory(t *testing.T) {
 	if fetchedChat.Name != chat.Name {
 		t.Errorf("Expected chat name %s, got %s", chat.Name, fetchedChat.Name)
 	}
+	// The starting dir travels with the chat.
+	chat.Cwd = "/tmp/project-a"
+	chat.Msgs = "Hello World"
+	if _, err := provider.UpsertChat(chat); err != nil {
+		t.Fatalf("Failed to upsert chat cwd: %v", err)
+	}
+	fetchedChat, err = provider.GetChatByID(chat.ID)
+	if err != nil {
+		t.Fatalf("Failed to get chat by ID: %v", err)
+	}
+	if fetchedChat.Cwd != "/tmp/project-a" {
+		t.Errorf("Expected cwd %q, got %q", "/tmp/project-a", fetchedChat.Cwd)
+	}
+	// Resuming a chat from another dir must not move its starting dir.
+	chat.Cwd = "/tmp/project-b"
+	if _, err := provider.UpsertChat(chat); err != nil {
+		t.Fatalf("Failed to upsert chat cwd: %v", err)
+	}
+	fetchedChat, err = provider.GetChatByID(chat.ID)
+	if err != nil {
+		t.Fatalf("Failed to get chat by ID: %v", err)
+	}
+	if fetchedChat.Cwd != "/tmp/project-a" {
+		t.Errorf("Expected cwd to stay %q, got %q", "/tmp/project-a", fetchedChat.Cwd)
+	}
 	// List chats (should contain the upserted chat)
 	chats, err = provider.ListChats()
 	if err != nil {
@@ -171,5 +197,34 @@ func TestChatHistory(t *testing.T) {
 	}
 	if len(chats) != 0 {
 		t.Errorf("Expected 0 chats, got %d", len(chats))
+	}
+}
+
+// Migrations are re-executed on every start, so opening the same database twice
+// must not fail: 006_add_chat_cwd uses ALTER TABLE ... ADD COLUMN, which SQLite
+// cannot spell idempotently.
+func TestMigrateIsRerunnable(t *testing.T) {
+	dbPath := t.TempDir() + "/migrate.db"
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	for i := 0; i < 3; i++ {
+		provider := NewProviderSQL(dbPath, logger)
+		if provider == nil {
+			t.Fatalf("boot %d: NewProviderSQL returned nil (migration failed)", i)
+		}
+		cols, err := provider.GetTableColumns("chats")
+		if err != nil {
+			t.Fatalf("boot %d: failed to read chats columns: %v", i, err)
+		}
+		found := false
+		for _, c := range cols {
+			if c.Name == "cwd" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("boot %d: chats has no cwd column: %+v", i, cols)
+		}
+		provider.DB().Close()
 	}
 }
