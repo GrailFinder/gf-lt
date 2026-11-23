@@ -121,7 +121,7 @@ props table (`Ctrl+P` → "Proactive").
 | `FirstAfter` | `"90s"` | wait after startup before the first nudge |
 | `MinIdle` | `"10m"` | quiet period the conversation (either side) needs before she starts one — also the retry gap after an unanswered nudge |
 | `Style` | `"think"` | `think` = inject an assistant think block and resume (she reads her own thought and answers it); `tool` = inject a tool-role line; `user` = inject a user-role line (least seamless) |
-| `MaxPerDay` | `8` | per-day cap on nudges (0 = unlimited) |
+| `MaxPerDay` | `0` | per-day cap on nudges (`0` = unlimited) |
 | `Messages` | built-in | optional override list of nudge prompts; `{{user}}` / `{{char}}` are substituted |
 | `ContinueCue` | `"Alright, enough thinking. Time to just write the message:"` | appended inside the injected thought. Prefill ends the turn immediately after a thought that trails off (measured ~7/12 silent), so a line that resolves to speak is what turns it into a message; set `""` to disable, or translate it for non-English characters |
 

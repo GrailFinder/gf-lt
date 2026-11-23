@@ -193,13 +193,7 @@ func showNewCardForm() {
 		form.GetButton(i).SetInputCapture(buttonCapture)
 	}
 
-	modal := tview.NewFlex().
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-			AddItem(nil, 0, 1, false).
-			AddItem(form, 26, 3, true).
-			AddItem(nil, 0, 1, false), 100, 1, true).
-		AddItem(nil, 0, 1, false)
-	pages.AddPage(newCardPage, modal, true, true)
+	// 100 wide, 26 rows tall: same box the hand-rolled flex used to build
+	pages.AddPage(newCardPage, modal(form, 100, 26), true, true)
 	app.SetFocus(form.GetFormItem(0))
 }

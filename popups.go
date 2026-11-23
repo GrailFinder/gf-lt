@@ -87,15 +87,6 @@ func showModelSelectionPopup() {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	// Add modal page and make it visible
 	pages.AddPage("modelSelectionPopup", modal(modelListWidget, 80, 20), true, true)
 	app.SetFocus(modelListWidget)
@@ -189,15 +180,6 @@ func showAPILinkSelectionPopup() {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	// Add modal page and make it visible
 	pages.AddPage("apiLinkSelectionPopup", modal(apiListWidget, 80, 20), true, true)
 	app.SetFocus(apiListWidget)
@@ -260,15 +242,6 @@ func showUserRoleSelectionPopup() {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	// Add modal page and make it visible
 	pages.AddPage("userRoleSelectionPopup", modal(roleListWidget, 80, 20), true, true)
 	app.SetFocus(roleListWidget)
@@ -333,15 +306,6 @@ func showBotRoleSelectionPopup() {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	// Add modal page and make it visible
 	pages.AddPage("botRoleSelectionPopup", modal(roleListWidget, 80, 20), true, true)
 	app.SetFocus(roleListWidget)
@@ -394,15 +358,6 @@ func showShellFileCompletionPopup(filter string) {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	pages.AddPage("shellFileCompletionPopup", modal(widget, 80, 20), true, true)
 	app.SetFocus(widget)
 }
@@ -454,15 +409,6 @@ func showTextAreaFileCompletionPopup(filter string) {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	pages.AddPage("textAreaFileCompletionPopup", modal(widget, 80, 20), true, true)
 	app.SetFocus(widget)
 }
@@ -565,15 +511,6 @@ func showColorschemeSelectionPopup() {
 		}
 		return event
 	})
-	modal := func(p tview.Primitive, width, height int) tview.Primitive {
-		return tview.NewFlex().
-			AddItem(nil, 0, 1, false).
-			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false), width, 1, true).
-			AddItem(nil, 0, 1, false)
-	}
 	// Add modal page and make it visible
 	pages.AddPage("colorschemeSelectionPopup", modal(schemeListWidget, 40, len(schemeNames)+2), true, true)
 	app.SetFocus(schemeListWidget)

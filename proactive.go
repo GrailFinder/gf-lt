@@ -43,7 +43,7 @@ import (
 // and re-arms on a wake-up, so enabling/disabling/new timings need no restart.
 
 const (
-	defaultNudgeInterval = 8 * time.Minute
+	defaultNudgeInterval = 10 * time.Minute
 	defaultFirstAfter    = 90 * time.Second
 	// defaultMinIdle is how long the conversation (either side) must have been
 	// quiet before she starts one. This is not a "she is quiet" timer: a short

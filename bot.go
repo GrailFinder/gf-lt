@@ -1308,6 +1308,12 @@ func chatRound(r *models.ChatRoundReq) error {
 		return err
 	}
 	if cfg.SkipLLMResp {
+		// The nudge is already in history but no reply will follow (F10 is on),
+		// so remember it as unanswered: the next nudge replaces it instead of
+		// stacking a second orphan thought on top of it.
+		if r.Inject != nil {
+			setStaleNudge(r.Inject.Content)
+		}
 		return nil
 	}
 	go sendMsgToLLM(reader)

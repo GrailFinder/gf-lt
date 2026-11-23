@@ -46,7 +46,7 @@ func (p *ProviderSQL) Migrate() error {
 					p.logger.Debug("Skipping migration - already applied", "file", file.Name(), "reason", err)
 					continue
 				}
-				p.logger.Error("Failed to execute migration %s: %v", file.Name(), err)
+				p.logger.Error("failed to execute migration", "file", file.Name(), "error", err)
 				return fmt.Errorf("failed to execute migration %s: %w", file.Name(), err)
 			}
 		}

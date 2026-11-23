@@ -368,15 +368,6 @@ func makePropsTable(props map[string]float32) *tview.Table {
 					}
 					return event
 				})
-				modal := func(p tview.Primitive, width, height int) tview.Primitive {
-					return tview.NewFlex().
-						AddItem(nil, 0, 1, false).
-						AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
-							AddItem(nil, 0, 1, false).
-							AddItem(p, height, 1, true).
-							AddItem(nil, 0, 1, false), width, 1, true).
-						AddItem(nil, 0, 1, false)
-				}
 				// Add modal page and make it visible
 				pages.AddPage("apiListPopup", modal(apiList, 80, 20), true, true)
 				app.SetFocus(apiList)
@@ -401,18 +392,9 @@ func makePropsTable(props map[string]float32) *tview.Table {
 					}
 					pages.RemovePage("editModal")
 				})
-				// Create a simple modal with the input field
-				modalFlex := tview.NewFlex().
-					SetDirection(tview.FlexRow).
-					AddItem(tview.NewBox(), 0, 1, false). // Spacer
-					AddItem(tview.NewFlex().
-						AddItem(tview.NewBox(), 0, 1, false). // Spacer
-						AddItem(inputFld, 30, 1, true).       // Input field
-						AddItem(tview.NewBox(), 0, 1, false), // Spacer
-										0, 1, true).
-					AddItem(tview.NewBox(), 0, 1, false) // Spacer
-				// Add modal page and make it visible
-				pages.AddPage("editModal", modalFlex, true, true)
+				// Create a simple modal with the input field, centered like the
+				// other popups.
+				pages.AddPage("editModal", modal(inputFld, 30, 1), true, true)
 			}
 			return
 		}

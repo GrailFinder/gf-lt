@@ -1624,3 +1624,19 @@ func stripOverlappingPrefix(existing, newPart string) string {
 	}
 	return newPart
 }
+
+// modal centers p on the screen: width and height are p's size in columns and
+// rows. Two layers of spacers (proportional nils) do the centering, so callers
+// only pick a size.
+//
+// Every popup used to carry its own copy of this spacer dance; one helper keeps
+// them geometrically identical.
+func modal(p tview.Primitive, width, height int) tview.Primitive {
+	return tview.NewFlex().
+		AddItem(nil, 0, 1, false).
+		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
+			AddItem(nil, 0, 1, false).
+			AddItem(p, height, 1, true).
+			AddItem(nil, 0, 1, false), width, 1, true).
+		AddItem(nil, 0, 1, false)
+}

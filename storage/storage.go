@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"gf-lt/models"
 	"log/slog"
+	"strings"
 	"time"
 
 	_ "github.com/glebarez/go-sqlite"
@@ -109,7 +110,15 @@ func (p ProviderSQL) ChatGetMaxID() (uint32, error) {
 
 // opens database connection
 func NewProviderSQL(dbPath string, logger *slog.Logger) FullRepo {
-	db, err := sqlx.Open("sqlite", dbPath)
+	// busy_timeout has to be preset on the DSN: a PRAGMA run with Exec only
+	// applies to the one pooled connection that ran it. With it every connection
+	// waits for a concurrent writer (a second gf-lt, cli-tests, the mission
+	// runner) instead of failing with "database is locked".
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	db, err := sqlx.Open("sqlite", dbPath+sep+"_pragma=busy_timeout(5000)")
 	if err != nil {
 		logger.Error("failed to open db connection", "error", err)
 		return nil
