@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"gf-lt/config"
 	"gf-lt/models"
 	"strings"
@@ -234,5 +235,109 @@ func TestNudgeRequestMarkedProactive(t *testing.T) {
 		if req := nudgeRequest("hmm", style); !req.Proactive {
 			t.Fatalf("style %q is not marked proactive, chatRound cannot drop it", style)
 		}
+	}
+}
+
+// TestResolveProactiveSettings covers the validation the props table relies on:
+// empty/garbage values fall back to the defaults instead of breaking the ticker.
+func TestResolveProactiveSettings(t *testing.T) {
+	setTestCfg(t)
+
+	s := resolveProactiveSettings(&config.ProactiveConfig{})
+	if s.Enabled || s.Style != "think" {
+		t.Fatalf("defaults wrong: %+v", s)
+	}
+	if s.Interval != defaultNudgeInterval || s.FirstAfter != defaultFirstAfter || s.MinIdle != defaultMinIdle {
+		t.Fatalf("default durations wrong: %+v", s)
+	}
+	if len(s.Prompts) == 0 {
+		t.Fatal("default prompts should be used")
+	}
+
+	s = resolveProactiveSettings(&config.ProactiveConfig{
+		Enabled:    true,
+		Interval:   "3m",
+		FirstAfter: "10s",
+		MinIdle:    "nonsense",
+		Style:      " TOOL ",
+		MaxPerDay:  2,
+		Messages:   []string{"custom {{user}}"},
+	})
+	if !s.Enabled || s.Interval != 3*time.Minute || s.FirstAfter != 10*time.Second {
+		t.Fatalf("values not parsed: %+v", s)
+	}
+	if s.MinIdle != defaultMinIdle {
+		t.Fatalf("invalid MinIdle should fall back, got %v", s.MinIdle)
+	}
+	if s.Style != "tool" {
+		t.Fatalf("style not normalized: %q", s.Style)
+	}
+	if s.MaxPerDay != 2 || len(s.Prompts) != 1 || s.Prompts[0] != "custom {{user}}" {
+		t.Fatalf("cap/prompts wrong: %+v", s)
+	}
+
+	// An unknown style is coerced instead of silently disabling nudges.
+	if got := resolveProactiveSettings(&config.ProactiveConfig{Style: "wat"}).Style; got != "think" {
+		t.Fatalf("unknown style should fall back to think, got %q", got)
+	}
+}
+
+// TestProactiveTickerRuntimeSettings covers the self-contained behaviour: gf-lt
+// owns proactive, so the props table can switch it on and off while it runs.
+func TestProactiveTickerRuntimeSettings(t *testing.T) {
+	setTestCfg(t)
+	savedCurrent := proactiveCurrent.Load()
+	savedIdle := proactiveIdleNanos.Load()
+	savedChan, savedActive := chatRoundChan, activeChatName
+	t.Cleanup(func() {
+		proactiveCurrent.Store(savedCurrent)
+		proactiveIdleNanos.Store(savedIdle)
+		chatRoundChan, activeChatName = savedChan, savedActive
+	})
+
+	chatRoundChan = make(chan *models.ChatRoundReq, 8)
+	activeChatName = "test_chat"
+	cfg.Proactive = config.ProactiveConfig{Enabled: false}
+	proactiveCurrent.Store(nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go startProactiveTicker(ctx)
+
+	// Disabled: parked, no nudges, no attempt to arm a timer.
+	select {
+	case req := <-chatRoundChan:
+		t.Fatalf("nudged while disabled: %+v", req)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Enabled at runtime: the first nudge follows FirstAfter.
+	cfg.Proactive = config.ProactiveConfig{
+		Enabled:    true,
+		FirstAfter: "20ms",
+		Interval:   "20ms",
+		MinIdle:    "0s",
+		Style:      "user",
+	}
+	applyProactiveSettings()
+	select {
+	case req := <-chatRoundChan:
+		if !req.Proactive {
+			t.Fatalf("nudge is not marked proactive: %+v", req)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no nudge after enabling proactive at runtime")
+	}
+
+	// Disabled again: nudging stops.
+	cfg.Proactive.Enabled = false
+	applyProactiveSettings()
+	for len(chatRoundChan) > 0 {
+		<-chatRoundChan
+	}
+	select {
+	case req := <-chatRoundChan:
+		t.Fatalf("nudged after disabling: %+v", req)
+	case <-time.After(250 * time.Millisecond):
 	}
 }

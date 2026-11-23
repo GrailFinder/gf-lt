@@ -95,6 +95,16 @@ func makePropsTable(props map[string]float32) *tview.Table {
 		}
 		row++
 	}
+	// Helper function to add a section header row
+	addHeaderRow := func(label string) {
+		table.SetCell(row, 0,
+			tview.NewTableCell(label).
+				SetTextColor(tcell.ColorYellow).
+				SetAlign(tview.AlignLeft).
+				SetSelectable(false))
+		table.SetCell(row, 1, tview.NewTableCell(" ").SetSelectable(false))
+		row++
+	}
 	// Helper function to add an input field row
 	addInputRow := func(label string, initialValue string, onChange func(string)) {
 		table.SetCell(row, 0,
@@ -199,6 +209,36 @@ func makePropsTable(props map[string]float32) *tview.Table {
 		if text != "" {
 			cfg.TimestampFormat = text
 		}
+	})
+	// Proactive mode (proactive.go): she starts the conversation on her own.
+	// The ticker re-reads these on every change, so toggling works without a
+	// restart. Invalid durations fall back to the defaults (logged).
+	addHeaderRow("Proactive (she starts the conversation on her own)")
+	addCheckboxRow("Proactive enabled", cfg.Proactive.Enabled, func(checked bool) {
+		cfg.Proactive.Enabled = checked
+		applyProactiveSettings()
+	})
+	addListPopupRow("Nudge style", []string{"think", "tool", "user"}, proactiveStyleLabel(), func(option string) {
+		cfg.Proactive.Style = option
+		applyProactiveSettings()
+	})
+	addInputRow("Nudge interval (e.g. 10m)", cfg.Proactive.Interval, func(text string) {
+		cfg.Proactive.Interval = text
+		applyProactiveSettings()
+	})
+	addInputRow("First nudge after start", cfg.Proactive.FirstAfter, func(text string) {
+		cfg.Proactive.FirstAfter = text
+		applyProactiveSettings()
+	})
+	addInputRow("Min quiet time (e.g. 20m)", cfg.Proactive.MinIdle, func(text string) {
+		cfg.Proactive.MinIdle = text
+		applyProactiveSettings()
+	})
+	addInputRow("Max nudges per day (0=unlimited)", strconv.Itoa(cfg.Proactive.MaxPerDay), func(text string) {
+		if n, err := strconv.Atoi(strings.TrimSpace(text)); err == nil && n >= 0 {
+			cfg.Proactive.MaxPerDay = n
+		}
+		applyProactiveSettings()
 	})
 	// Add property fields (the float32 values)
 	for propName, value := range props {

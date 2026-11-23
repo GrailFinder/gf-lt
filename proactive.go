@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gf-lt/config"
 	"gf-lt/models"
 	"gf-lt/tools"
 )
@@ -35,6 +36,11 @@ import (
 //     sanitizeToolMessagesForAPI.)
 //   - "user": the nudge arrives as a plain user message; simplest, but it
 //     shows up in history as something the user said.
+//
+// Proactive is self-contained: the ticker lives in this process, so gf-lt just
+// has to run. [Proactive] can be edited while it runs (props table,
+// applyProactiveSettings) — the ticker reads a resolved snapshot each iteration
+// and re-arms on a wake-up, so enabling/disabling/new timings need no restart.
 
 const (
 	defaultNudgeInterval = 8 * time.Minute
@@ -62,53 +68,138 @@ var defaultNudgePrompts = []string{
 	"something random just popped into my head that {{user}} would probably find amusing. I should tell him before I forget it!",
 }
 
-func startProactiveTicker(ctx context.Context) {
-	p := cfg.Proactive
-	if !p.Enabled {
-		logger.Debug("proactive mode disabled")
-		return
+// proactiveSettings is cfg.Proactive resolved into what the ticker works with.
+// The props table can change [Proactive] while gf-lt runs, so the ticker reads
+// this snapshot instead of the config struct, which the UI goroutine writes.
+type proactiveSettings struct {
+	Enabled    bool
+	Interval   time.Duration
+	FirstAfter time.Duration
+	MinIdle    time.Duration
+	Style      string
+	MaxPerDay  int
+	Prompts    []string
+}
+
+var (
+	proactiveCurrent atomic.Pointer[proactiveSettings]
+	// proactiveWake tells the ticker the settings changed. Buffered so a UI
+	// callback never blocks on it.
+	proactiveWake = make(chan struct{}, 1)
+)
+
+// resolveProactiveSettings validates [Proactive], applying the defaults.
+func resolveProactiveSettings(p *config.ProactiveConfig) *proactiveSettings {
+	s := &proactiveSettings{
+		Enabled:    p.Enabled,
+		Interval:   parseProactiveDuration(p.Interval, defaultNudgeInterval),
+		FirstAfter: parseProactiveDuration(p.FirstAfter, defaultFirstAfter),
+		MinIdle:    parseProactiveDuration(p.MinIdle, defaultMinIdle),
+		Style:      strings.ToLower(strings.TrimSpace(p.Style)),
+		MaxPerDay:  p.MaxPerDay,
+		Prompts:    p.Messages,
 	}
-	interval := parseProactiveDuration(p.Interval, defaultNudgeInterval)
-	firstAfter := parseProactiveDuration(p.FirstAfter, defaultFirstAfter)
-	minIdle := parseProactiveDuration(p.MinIdle, defaultMinIdle)
-	style := strings.ToLower(strings.TrimSpace(p.Style))
-	switch style {
+	switch s.Style {
 	case "", "think":
-		style = "think"
+		s.Style = "think"
 	case "tool", "user":
 	default:
 		logger.Warn("unknown Proactive.Style, falling back to 'think'", "style", p.Style)
-		style = "think"
+		s.Style = "think"
 	}
-	prompts := p.Messages
-	if len(prompts) == 0 {
-		prompts = defaultNudgePrompts
+	if len(s.Prompts) == 0 {
+		s.Prompts = defaultNudgePrompts
 	}
-	logger.Info("proactive mode started",
-		"style", style, "interval", interval, "first_after", firstAfter,
-		"min_idle", minIdle, "max_per_day", p.MaxPerDay)
+	return s
+}
 
-	// chatRound re-applies this quiet-period gate when it picks the nudge up:
-	// the request can wait in chatRoundChan behind a user round, and by then the
-	// conversation may be active again.
-	proactiveIdleNanos.Store(int64(minIdle))
+// publishProactiveSettings makes s the settings the ticker and chatRound use.
+func publishProactiveSettings(s *proactiveSettings) {
+	proactiveCurrent.Store(s)
+	if s.Enabled {
+		// chatRound re-applies this quiet-period gate when it picks a nudge up:
+		// the request can wait in chatRoundChan behind a user round, and by then
+		// the conversation may be active again.
+		proactiveIdleNanos.Store(int64(s.MinIdle))
+	} else {
+		proactiveIdleNanos.Store(0)
+	}
+}
 
-	wait := firstAfter
+// applyProactiveSettings re-reads [Proactive] after a runtime edit (props table)
+// and wakes the ticker, so enabling, disabling and new timings take effect at
+// once instead of on the next restart.
+func applyProactiveSettings() {
+	s := resolveProactiveSettings(&cfg.Proactive)
+	publishProactiveSettings(s)
+	logger.Info("proactive settings applied",
+		"enabled", s.Enabled, "style", s.Style, "interval", s.Interval,
+		"first_after", s.FirstAfter, "min_idle", s.MinIdle, "max_per_day", s.MaxPerDay)
+	select {
+	case proactiveWake <- struct{}{}:
+	default: // a wake-up is already pending
+	}
+}
+
+// proactiveStyleLabel is the style actually in use, for the props table
+// (empty or unknown config resolves to "think").
+func proactiveStyleLabel() string {
+	switch style := strings.ToLower(strings.TrimSpace(cfg.Proactive.Style)); style {
+	case "tool", "user":
+		return style
+	default:
+		return "think"
+	}
+}
+
+func startProactiveTicker(ctx context.Context) {
+	s := resolveProactiveSettings(&cfg.Proactive)
+	publishProactiveSettings(s)
+	if s.Enabled {
+		logger.Info("proactive mode started",
+			"style", s.Style, "interval", s.Interval, "first_after", s.FirstAfter,
+			"min_idle", s.MinIdle, "max_per_day", s.MaxPerDay)
+	} else {
+		logger.Debug("proactive mode disabled")
+	}
+
 	promptIdx := 0
 	dayStamp := ""
 	sentToday := 0
+	wait := time.Duration(-1) // negative: decide the wait from the settings
 	for {
+		s = proactiveCurrent.Load()
+		if s == nil || !s.Enabled {
+			// Parked until the props table flips [Proactive] on (or gf-lt stops).
+			select {
+			case <-ctx.Done():
+				return
+			case <-proactiveWake:
+				wait = -1
+				continue
+			}
+		}
+		if wait < 0 {
+			wait = s.FirstAfter
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(wait):
+		case <-proactiveWake:
+			// Settings changed: re-evaluate now, including the first wait.
+			timer.Stop()
+			wait = -1
+			continue
+		case <-timer.C:
 		}
 
 		// A nudge may only start a conversation that has been quiet for
 		// MinIdle. While it is active, sleep exactly until the quiet period
 		// ends rather than nudging into the middle of a session (and rather
 		// than losing a whole interval to a skip).
-		if idleFor := nudgeIdleRemaining(lastRoundEnd.Load(), minIdle, time.Now()); idleFor > 0 {
+		if idleFor := nudgeIdleRemaining(lastRoundEnd.Load(), s.MinIdle, time.Now()); idleFor > 0 {
 			wait = idleFor
 			continue
 		}
@@ -121,34 +212,34 @@ func startProactiveTicker(ctx context.Context) {
 			wait = nudgeGatePoll // transient condition: re-check soon
 			continue
 		}
-		if p.MaxPerDay > 0 {
+		if s.MaxPerDay > 0 {
 			stamp := time.Now().Format("2006-01-02")
 			if stamp != dayStamp {
 				dayStamp = stamp
 				sentToday = 0
 			}
-			if sentToday >= p.MaxPerDay {
+			if sentToday >= s.MaxPerDay {
 				logger.Debug("proactive daily cap reached, skipping")
-				wait = jitterDuration(interval)
+				wait = jitterDuration(s.Interval)
 				continue
 			}
 		}
 
-		text := renderNudgePrompt(prompts[promptIdx%len(prompts)])
+		text := renderNudgePrompt(s.Prompts[promptIdx%len(s.Prompts)])
 		promptIdx++
-		req := nudgeRequest(text, style)
+		req := nudgeRequest(text, s.Style)
 		select {
 		case chatRoundChan <- req:
 		case <-ctx.Done():
 			return
 		}
-		if p.MaxPerDay > 0 {
+		if s.MaxPerDay > 0 {
 			sentToday++
 		}
-		logger.Info("proactive nudge sent", "style", style, "text", text)
+		logger.Info("proactive nudge sent", "style", s.Style, "text", text)
 		// She just spoke: the conversation has to go quiet again for MinIdle
 		// before she may speak again, and consecutive nudges stay Interval apart.
-		wait = jitterDuration(longerDuration(interval, minIdle))
+		wait = jitterDuration(longerDuration(s.Interval, s.MinIdle))
 	}
 }
 

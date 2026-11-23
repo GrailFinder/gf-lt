@@ -63,6 +63,11 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
 
 ### Autostart & Proactive Mode
 
+Proactive mode is part of the app: there is no service, timer or external
+scheduler. Start `gf-lt` and it runs — in the TUI, or headless in CLI mode —
+until you stop it. Every setting below can also be changed while it runs, in the
+props table (`Ctrl+P` → "Proactive").
+
 #### DefaultCard (`""`)
 - Character card to load at startup when `-card` is not passed (both TUI and
   CLI modes). Relative paths resolve against the `config.toml` directory.
@@ -71,16 +76,23 @@ config use the form `opencode-go/<model-id>`, but with gf-lt you pass the bare
 
 #### -daemon flag (CLI)
 - `gf-lt -cli -daemon -continue` keeps running after stdin closes, instead of
-  exiting. Combined with `DefaultCard` this is the autostart/daemon mode: the
-  character stays loaded in the background (e.g. via `gf-lt.service`, a
-  systemd user unit included in the repo) and speaks proactively (below).
+  exiting. Combined with `DefaultCard` this is a headless setup: the character
+  stays loaded and keeps writing her own messages (below). Use it when you
+  start `gf-lt` from your own autostart entry (a desktop `.desktop` file, your
+  own service, `tmux new -d …`) rather than in a terminal you look at.
 
 #### [Proactive]
 - While idle, the bot periodically nudges herself to start the conversation
   ("hmm... it's been a little while since I last talked to {{user}}...").
   The nudge is a hidden round: no user message is shown, she simply continues
   as if she thought of it herself. Her reply goes through the normal output
-  path — journal/stdout in CLI, TTS if `TTS_ENABLED`.
+  path — the chat window in the TUI, stdout in CLI, TTS if `TTS_ENABLED`.
+- The props table (`Ctrl+P`) carries the same switches (`Proactive enabled`,
+  `Nudge style`, `Nudge interval`, `First nudge after start`, `Min quiet time`,
+  `Max nudges per day`). Changes apply immediately — the ticker re-reads them,
+  so enabling/disabling does not need a restart. Invalid values fall back to the
+  defaults and are logged; the values themselves are not written back to
+  `config.toml`, so edit it too if you want them to survive a restart.
 - The nudge is stored as a real think block, not pseudo `think`/`/think`
   markers, so everything that understands thinking applies to it: `Alt+T`
   collapses it, `StoreThinking = false` drops it, and
@@ -123,9 +135,11 @@ nudge is retried every `max(MinIdle, Interval)`.
 Gates: never nudges while a round is in flight, in mission mode, or in live
 STT mode. The gate is re-checked on the chat goroutine too, so a nudge that
 queued up behind a user round is dropped when the user spoke again instead of
-being injected mid-session. Nudges are logged with `msg="proactive nudge sent"`
-(or `msg="proactive nudge dropped"` when one is discarded) — see
-`journalctl --user -u gf-lt -g "proactive"` for the daemon.
+being injected mid-session. Nudges are logged to `LogFile` with
+`msg="proactive nudge sent"` (or `msg="proactive nudge dropped"` when one is
+discarded, and `msg="proactive settings applied"` when the props table changes
+them) — the logger does not write to stdout, so in CLI mode watch the file, e.g.
+`tail -f ~/.config/gf-lt/log.txt | grep -i proactive`.
 
 ### Display and Logging Settings
 
