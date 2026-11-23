@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
@@ -126,9 +127,65 @@ func TestPageOwnsKeys(t *testing.T) {
 		t.Fatal("an open full-screen page must own the keys")
 	}
 
-	// A toast is a transient overlay: it must not swallow the main bindings.
-	pages.AddPage("toast-123", tview.NewBox(), true, true)
+	// A toast is a transient overlay: it must not swallow the main bindings, but
+	// Esc should dismiss it (see frontToastName).
+	toast := toastPagePrefix + "123"
+	pages.AddPage(toast, tview.NewBox(), true, true)
 	if pageOwnsKeys() {
 		t.Fatal("a toast overlay must not own the keys")
+	}
+	if got := frontToastName(); got != toast {
+		t.Fatalf("frontToastName() = %q, want %q", got, toast)
+	}
+
+	pages.RemovePage(toast)
+	if got := frontToastName(); got != "" {
+		t.Fatalf("no toast: frontToastName() = %q, want empty", got)
+	}
+	if !pageOwnsKeys() {
+		t.Fatal("the chat page is in front again and must own the keys")
+	}
+}
+
+// TestHelpPageClosesOnEsc covers the F12 page: Esc used to be swallowed by the
+// page's own capture (only 'x' closed it), and before the Esc routing it hit the
+// global send-message binding.
+func TestHelpPageClosesOnEsc(t *testing.T) {
+	oldPages := pages
+	t.Cleanup(func() { pages = oldPages })
+
+	pages = tview.NewPages()
+	pages.AddPage("main", tview.NewBox(), true, true)
+	pages.AddPage(helpPage, tview.NewBox(), true, true)
+
+	if ev := helpKeyCapture(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone)); ev != nil {
+		t.Error("Esc should be consumed by the help page")
+	}
+	if pages.HasPage(helpPage) {
+		t.Error("Esc should close the help page")
+	}
+
+	// Scrolling keys still reach the text view.
+	pages.AddPage(helpPage, tview.NewBox(), true, true)
+	for _, k := range []tcell.Key{tcell.KeyPgDn, tcell.KeyUp, tcell.KeyHome} {
+		if ev := helpKeyCapture(tcell.NewEventKey(k, 0, tcell.ModNone)); ev == nil {
+			t.Errorf("key %v should pass through to the text view", k)
+		}
+	}
+	if ev := helpKeyCapture(tcell.NewEventKey(tcell.KeyRune, 'j', tcell.ModNone)); ev == nil {
+		t.Error("j should pass through to the text view")
+	}
+	// Unrelated keys are swallowed so global bindings cannot fire behind it.
+	if ev := helpKeyCapture(tcell.NewEventKey(tcell.KeyF2, 0, tcell.ModNone)); ev != nil {
+		t.Error("other keys should be swallowed while help is open")
+	}
+	if !pages.HasPage(helpPage) {
+		t.Error("the help page should still be open")
+	}
+	if ev := helpKeyCapture(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone)); ev != nil {
+		t.Error("x should be consumed")
+	}
+	if pages.HasPage(helpPage) {
+		t.Error("x should close the help page")
 	}
 }

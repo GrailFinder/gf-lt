@@ -1740,6 +1740,7 @@ func makeDbTable() *tview.Flex {
 	})
 	tblList.SetDoneFunc(func() {
 		pages.RemovePage(dbTablesPage)
+		app.SetFocus(textArea)
 	})
 	tblList.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
@@ -1834,7 +1835,7 @@ func showDbContentView(tableName string) {
 	loadRows(0)
 	pages.AddPage(contentPageName, flex, true, true)
 	flex.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
+		if event.Key() == tcell.KeyEscape || (event.Key() == tcell.KeyRune && event.Rune() == 'x') {
 			pages.RemovePage(contentPageName)
 			return nil
 		}

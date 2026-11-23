@@ -40,7 +40,46 @@ func pageOwnsKeys() bool {
 		return false
 	}
 	name, _ := pages.GetFrontPage()
-	return name != "" && name != "main" && !strings.HasPrefix(name, "toast-")
+	return name != "" && name != "main" && !strings.HasPrefix(name, toastPagePrefix)
+}
+
+// frontToastName returns the name of the fullscreen toast that is in front, or
+// "" when no toast is showing.
+func frontToastName() string {
+	if pages == nil {
+		return ""
+	}
+	if name, _ := pages.GetFrontPage(); strings.HasPrefix(name, toastPagePrefix) {
+		return name
+	}
+	return ""
+}
+
+// helpKeyCapture drives the F12 help page: Esc, x and Enter close it, scrolling
+// keys go through to the text view, and everything else is swallowed so no
+// global binding fires behind the page.
+func helpKeyCapture(event *tcell.EventKey) *tcell.EventKey {
+	if event.Key() == tcell.KeyEnter {
+		return event
+	}
+	if event.Key() == tcell.KeyEscape || (event.Key() == tcell.KeyRune && event.Rune() == 'x') {
+		pages.RemovePage(helpPage)
+		return nil
+	}
+	// Allow scrolling keys to pass through to the TextView.
+	switch event.Key() {
+	case tcell.KeyUp, tcell.KeyDown,
+		tcell.KeyPgUp, tcell.KeyPgDn,
+		tcell.KeyHome, tcell.KeyEnd:
+		return event
+	}
+	if event.Key() == tcell.KeyRune {
+		switch event.Rune() {
+		case 'j', 'k', 'g', 'G':
+			return event
+		}
+	}
+	return nil
 }
 
 var (
@@ -91,7 +130,10 @@ var (
 	searchField    *tview.InputField
 	searchPageName = "searchOverlay"
 	forkPageName   = "forkOverlay"
-	bottomFlexSize = 4
+	// Toast overlays are named toast-<nanos> so several can stack; the prefix is
+	// what tells them apart from pages that own their keys.
+	toastPagePrefix = "toast-"
+	bottomFlexSize  = 4
 	// help text
 	helpText = `
 [yellow]Esc[white]: send msg; while a page/table is open it closes that page instead
@@ -151,12 +193,12 @@ var (
 [yellow]N[white]: go to previous search result
 
 === tables (chat history, agent pick, file pick, properties) ===
-[yellow]x[white]: to exit the table page
+[yellow]x[white]/[yellow]Esc[white]: to exit the table page
 [yellow]d[white]: (in chat history table) toggle between all chats and only the ones started in the current directory; the dir each chat was started in is shown in the "Started In" column
 
 === filepicker ===
 [yellow]s[white]: (in file picker) set current dir as FilePickerDir
-[yellow]x[white]: to exit
+[yellow]x[white]/[yellow]Esc[white]: to exit
 
 === shell mode ===
 	[yellow]@match->Tab[white]: file completion with relative paths (recursive, depth 3, max 50 files)
@@ -164,7 +206,7 @@ var (
 === status line ===
 %s
 
-Press <Enter> or 'x' to return
+Press <Esc>, <Enter> or 'x' to return
 `
 )
 
@@ -226,7 +268,7 @@ func showToast(title, message string) {
 				AddItem(notification, 40, 1, true), // notification width 40
 				5, 1, false) // notification height 5
 		// Generate a unique page name (e.g., using timestamp) to allow multiple toasts.
-		pageName := fmt.Sprintf("toast-%d", time.Now().UnixNano())
+		pageName := fmt.Sprintf("%s%d", toastPagePrefix, time.Now().UnixNano())
 		pages.AddPage(pageName, background, true, true)
 		// Auto‑dismiss after 2 seconds, since blocking is more annoying
 		time.AfterFunc(2*time.Second, func() {
@@ -841,29 +883,7 @@ func initTUI() {
 		SetDoneFunc(func(key tcell.Key) {
 			pages.RemovePage(helpPage)
 		})
-	helpView.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyEnter {
-			return event
-		}
-		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
-			pages.RemovePage(helpPage)
-			return nil
-		}
-		// Allow scrolling keys to pass through to the TextView
-		switch event.Key() {
-		case tcell.KeyUp, tcell.KeyDown,
-			tcell.KeyPgUp, tcell.KeyPgDn,
-			tcell.KeyHome, tcell.KeyEnd:
-			return event
-		}
-		if event.Key() == tcell.KeyRune {
-			switch event.Rune() {
-			case 'j', 'k', 'g', 'G':
-				return event
-			}
-		}
-		return nil
-	})
+	helpView.SetInputCapture(helpKeyCapture)
 	//
 	imgView = tview.NewImage()
 	imgView.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
@@ -1430,6 +1450,14 @@ func initTUI() {
 			go warmUpModel()
 			showToast("model warmup", "loading model: "+chatBody.Model)
 			return nil
+		}
+		// A fullscreen toast covers everything: Esc dismisses it instead of sending
+		// a message the user cannot see going out.
+		if event.Key() == tcell.KeyEscape {
+			if name := frontToastName(); name != "" {
+				pages.RemovePage(name)
+				return nil
+			}
 		}
 		// Esc belongs to the open page (chat table, help, file picker, popup): each
 		// of them closes itself with it. Falling through to the send-message
