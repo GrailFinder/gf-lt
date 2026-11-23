@@ -440,23 +440,30 @@ func chatTableScope(curDir string, dirOnly bool) string {
 	return "all dirs"
 }
 
-// makeChatPage wraps the chat table with a bar that carries the table status and
-// the key legend: a table has no footer, and its own title gets overwritten by
-// the cell borders, so the bar is the only place they are readable.
+// makeKeyedPage wraps a full-screen table with a bar that says what is on screen
+// and how to drive it. A tview table has no footer of its own, and it draws its
+// cell borders over its own title, so this bar is the only place a legend stays
+// readable. barRows is the bar's height: borders plus the wrapped legend lines.
+func makeKeyedPage(body tview.Primitive, status, keys string, barRows int) *tview.Flex {
+	bar := tview.NewTextView().
+		SetDynamicColors(true).
+		SetText(keys)
+	bar.SetBorder(true).
+		SetTitle(" " + status + " ").
+		SetTitleAlign(tview.AlignLeft).
+		SetTitleColor(tcell.ColorYellow)
+	return tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(body, 0, 1, true).
+		AddItem(bar, barRows, 0, false)
+}
+
+// makeChatPage wraps the chat table with its status and key legend.
 func makeChatPage(chatMap map[string]models.Chat, curDir string, dirOnly bool, selectName string) *tview.Flex {
 	// The bar's title needs the same filtered list the table shows.
 	shown := len(chatTableOrder(chatMap, curDir, dirOnly))
 	table := makeChatTable(chatMap, curDir, dirOnly, selectName)
-	bar := tview.NewTextView().
-		SetDynamicColors(true).
-		SetText(chatTableKeys(curDir, dirOnly))
-	bar.SetBorder(true).
-		SetTitle(fmt.Sprintf(" chats (%d) — %s ", shown, chatTableScope(curDir, dirOnly))).
-		SetTitleAlign(tview.AlignLeft).
-		SetTitleColor(tcell.ColorYellow)
-	return tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(table, 0, 1, true).
-		AddItem(bar, 4, 0, false) // borders + 2 wrapped legend lines
+	status := fmt.Sprintf("chats (%d) — %s", shown, chatTableScope(curDir, dirOnly))
+	return makeKeyedPage(table, status, chatTableKeys(curDir, dirOnly), 4) // borders + 2 wrapped lines
 }
 
 // nolint:unused
@@ -513,8 +520,11 @@ func makeRAGTable(fileList []string, loadedFiles []string) *tview.Flex {
 	fileTable := tview.NewTable().
 		SetBorders(true)
 	longStatusView := tview.NewTextView()
-	longStatusView.SetText("press x to exit | press d to view DB")
-	longStatusView.SetBorder(true).SetTitle("status")
+	longStatusView.SetText("Enter on a row: load/unload/delete | d: DB tables | x/Esc: exit")
+	// The title keeps the keys visible after a status message overwrites the text.
+	longStatusView.SetBorder(true).
+		SetTitle(" status — Enter: load/unload/delete | d: DB tables | x/Esc: exit ").
+		SetTitleColor(tcell.ColorYellow)
 	longStatusView.SetChangedFunc(func() {
 		app.Draw()
 	})
@@ -1895,7 +1905,10 @@ func makeImagesTable() *tview.Flex {
 	listView := tview.NewList()
 	listView.SetBorder(true).SetTitle(fmt.Sprintf("Chat Images (%d)", len(images))).SetTitleAlign(tview.AlignLeft)
 	statusView := tview.NewTextView()
-	statusView.SetBorder(true).SetTitle("Info").SetTitleAlign(tview.AlignLeft)
+	statusView.SetBorder(true).
+		SetTitle(" Info — Enter: attach this image | x/Esc: close ").
+		SetTitleAlign(tview.AlignLeft).
+		SetTitleColor(tcell.ColorYellow)
 	statusView.SetTextColor(tcell.ColorYellow)
 	var imgPreview *tview.Image
 	if cfg.ImagePreview {

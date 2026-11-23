@@ -286,7 +286,12 @@ func openImportChatsTable() {
 		fli = append(fli, fpath)
 	}
 	exportsTable := makeImportChatTable(fli)
-	pages.AddPage(historyPage, exportsTable, true, true)
+	page := makeKeyedPage(exportsTable,
+		fmt.Sprintf("exports (%d) — %s", len(fli), exportDir),
+		"[yellow]left/right[white]: pick the action column | [yellow]Enter[white]: load the file | "+
+			"[yellow]x[white]/[yellow]Esc[white]: close",
+		3)
+	pages.AddPage(historyPage, page, true, true)
 	updateStatusLine()
 }
 
@@ -1105,7 +1110,11 @@ func initTUI() {
 				return nil
 			}
 			table := makeCodeBlockTable(cb)
-			pages.AddPage(codeBlockPage, table, true, true)
+			page := makeKeyedPage(table,
+				fmt.Sprintf("code blocks (%d)", len(cb)),
+				"[yellow]left/right[white]: pick an action | [yellow]Enter[white]: run it | [yellow]x[white]/[yellow]Esc[white]: close",
+				3)
+			pages.AddPage(codeBlockPage, page, true, true)
 			return nil
 		}
 		if event.Key() == tcell.KeyF10 {
@@ -1139,7 +1148,12 @@ func initTUI() {
 		}
 		if event.Key() == tcell.KeyCtrlP {
 			propsTable := makePropsTable(defaultLCPProps)
-			pages.AddPage(propsPage, propsTable, true, true)
+			page := makeKeyedPage(propsTable,
+				"llama.cpp completion props",
+				"[yellow]up/down[white]: pick a prop | [yellow]Enter[white]: toggle a checkbox / cycle a dropdown / "+
+					"open the list / edit the value | [yellow]x[white]/[yellow]Esc[white]: close (changes apply immediately)",
+				4)
+			pages.AddPage(propsPage, page, true, true)
 			return nil
 		}
 		if event.Key() == tcell.KeyCtrlN {
@@ -1190,8 +1204,13 @@ func initTUI() {
 				return nil
 			}
 			at := makeAgentTable(cards)
+			page := makeKeyedPage(at,
+				fmt.Sprintf("cards (%d) — writing as %s", len(cards), cfg.AssistantRole),
+				"[yellow]left/right[white]: pick the action column | [yellow]Enter[white]: load the card, or + create a new one | "+
+					"[yellow]x[white]/[yellow]Esc[white]: close",
+				4)
 			// load all chars
-			pages.AddPage(agentPage, at, true, true)
+			pages.AddPage(agentPage, page, true, true)
 			updateStatusLine()
 			return nil
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rivo/tview"
@@ -71,6 +72,29 @@ func TestResizeTextAreaKeepsOffsetWhenClamped(t *testing.T) {
 	resizeTextArea()
 	if row, _ := textArea.GetOffset(); row != 5 {
 		t.Fatalf("text area row offset = %d, want 5 (scroll must survive while clamped)", row)
+	}
+}
+
+// TestMakeKeyedPage covers the shared wrapper used by the pages that have to
+// explain their keys: the table keeps the space, the bar carries status + keys.
+func TestMakeKeyedPage(t *testing.T) {
+	table := tview.NewTable().SetBorders(true)
+	page := makeKeyedPage(table, "code blocks (2)", "[yellow]Enter[white]: copy", 3)
+	if n := page.GetItemCount(); n != 2 {
+		t.Fatalf("expected body + bar, got %d items", n)
+	}
+	if page.GetItem(0) != table {
+		t.Error("the body must be the first item, so it gets the focus")
+	}
+	bar, ok := page.GetItem(1).(*tview.TextView)
+	if !ok {
+		t.Fatalf("expected a TextView bar, got %T", page.GetItem(1))
+	}
+	if got := bar.GetTitle(); !strings.Contains(got, "code blocks (2)") {
+		t.Errorf("bar title = %q, want the status", got)
+	}
+	if got := bar.GetText(true); !strings.Contains(got, "Enter: copy") {
+		t.Errorf("bar text = %q, want the key legend", got)
 	}
 }
 

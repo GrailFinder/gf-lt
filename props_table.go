@@ -36,8 +36,8 @@ func makePropsTable(props map[string]float32) *tview.Table {
 		SetBorders(true).
 		SetSelectable(true, false).
 		SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorGray).Foreground(tcell.ColorWhite)) // Allow row selection but not column selection
-	table.SetTitle("Properties Configuration (Press 'x' to exit)").
-		SetTitleAlign(tview.AlignLeft)
+	// No title: the table's cell borders draw over it. The key bar under the page
+	// (see the Ctrl+P handler in tui.go) carries the status and the legend.
 	row := 0
 	// Add a header or note row
 	headerCell := tview.NewTableCell("Props for llamacpp completion call").
@@ -377,9 +377,10 @@ func makePropsTable(props map[string]float32) *tview.Table {
 			return
 		}
 	})
-	// Set input capture to handle 'x' key for exiting
+	// Set input capture to handle 'x'/Esc for exiting. Esc must work here too:
+	// the global bindings now hand Esc to the open page.
 	table.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
+		if event.Key() == tcell.KeyEscape || (event.Key() == tcell.KeyRune && event.Rune() == 'x') {
 			pages.RemovePage(propsPage)
 			updateStatusLine()
 			return nil
