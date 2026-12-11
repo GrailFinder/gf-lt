@@ -1935,6 +1935,24 @@ func executeSingleToolCall(msgIdx int) {
 	chatRoundChan <- &models.ChatRoundReq{Role: cfg.AssistantRole}
 }
 
+// textToolProtocolEnabled reports whether the current endpoint is supposed to
+// emit tool calls as __tool_call__ markers in the response text.
+//
+// Only the /completion transports are told to use that protocol: tools.ToolSysMsg
+// (the guide that documents the markers) is appended from the completion FormMsg
+// implementations, while chat transports get native `tools` schemas
+// (BaseTools et al.). Scanning a chat response for the markers anyway is not
+// harmless - they are plain text, so a model that merely *describes* the
+// protocol (a fenced example of a call, as happens when it explains its own
+// harness) gets obeyed, and a finished answer turns into a surprise tool
+// execution followed by a tool result appended to a non-call message.
+func textToolProtocolEnabled() bool {
+	if chunkParser == nil {
+		return false
+	}
+	return chunkParser.GetAPIType() == models.APITypeCompletion
+}
+
 // findCall: adds chatRoundReq into the chatRoundChan and returns true if does
 func findCall(msg, toolCall string) bool {
 	var fc *models.FuncCall
@@ -1969,6 +1987,16 @@ func findCall(msg, toolCall string) bool {
 	} else {
 		jsStr := models.ToolCallRE.FindString(msg)
 		if jsStr == "" { // no tool call case
+			return false
+		}
+		// A marker is only a tool call if this endpoint was given the text
+		// protocol at all. On a native tool-calling endpoint the same regex
+		// matches the model quoting the protocol, and executing what it merely
+		// documented is how an answer becomes a stray tool result.
+		if !textToolProtocolEnabled() {
+			// chunkParser may be nil here, so do not read its type.
+			logger.Debug("findCall: ignoring __tool_call__ marker on a native tool-calling endpoint",
+				"link", cfg.CurrentAPI)
 			return false
 		}
 		// Remove prefix/suffix with flexible whitespace handling

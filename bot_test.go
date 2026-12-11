@@ -2,6 +2,9 @@ package main
 import (
 	"gf-lt/config"
 	"gf-lt/models"
+	"io"
+	"log/slog"
+	"os"
 	"reflect"
 	"testing"
 )
@@ -634,5 +637,68 @@ func TestKnownToFieldPreservationScenario(t *testing.T) {
 	// Verify the KnownTo slice is properly copied
 	if !reflect.DeepEqual(copiedMsg.KnownTo, originalMsg.KnownTo) {
 		t.Errorf("KnownTo was not properly copied: got %v, want %v", copiedMsg.KnownTo, originalMsg.KnownTo)
+	}
+}
+
+// stubChunkParser is a ChunkParser that only answers GetAPIType, enough to
+// exercise the transport selection without any HTTP machinery.
+type stubChunkParser struct{ api models.APIType }
+
+func (s stubChunkParser) ParseChunk([]byte) (*models.TextChunk, error) { return nil, nil }
+func (s stubChunkParser) FormMsg(string, string, bool) (io.Reader, error) {
+	return nil, nil
+}
+func (s stubChunkParser) GetToken() string           { return "" }
+func (s stubChunkParser) GetAPIType() models.APIType { return s.api }
+
+// TestTextToolProtocolEnabled pins the gate that decides whether __tool_call__
+// markers in the response text may be executed.
+func TestTextToolProtocolEnabled(t *testing.T) {
+	origParser := chunkParser
+	t.Cleanup(func() { chunkParser = origParser })
+
+	cases := []struct {
+		name   string
+		parser ChunkParser
+		want   bool
+	}{
+		{"completion endpoint", stubChunkParser{api: models.APITypeCompletion}, true},
+		{"chat endpoint", stubChunkParser{api: models.APITypeChat}, false},
+		{"no parser chosen yet", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chunkParser = tc.parser
+			if got := textToolProtocolEnabled(); got != tc.want {
+				t.Errorf("textToolProtocolEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFindCallIgnoresToolCallOnChatEndpoint is the regression test for the
+// observed bug: an assistant explained gf-lt's text protocol with a fenced
+// example, and the marker inside the prose was executed as a real tool call,
+// appending a tool result to a finished answer.
+func TestFindCallIgnoresToolCallOnChatEndpoint(t *testing.T) {
+	origParser, origCfg, origLogger := chunkParser, cfg, logger
+	t.Cleanup(func() { chunkParser, cfg, logger = origParser, origCfg, origLogger })
+
+	chunkParser = stubChunkParser{api: models.APITypeChat}
+
+	cfg = &config.Config{CurrentAPI: "https://opencode.ai/inference/go/openai/v1/chat/completions"}
+	logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Exactly what the model wrote while documenting the protocol.
+	answer := "Transport B emits markers:\n\n```\n__tool_call__\n" +
+		`{"name":"bash","args":{"command":"touch /tmp/gflt-should-not-run"}}` +
+		"\n__tool_call__\n```\n"
+
+	if findCall(answer, "") {
+		t.Fatal("findCall executed a __tool_call__ marker found in prose on a chat endpoint")
+	}
+	if _, err := os.Stat("/tmp/gflt-should-not-run"); err == nil {
+		os.Remove("/tmp/gflt-should-not-run")
+		t.Fatal("the tool documented in the answer was actually executed")
 	}
 }
