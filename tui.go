@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -224,6 +225,46 @@ func setShellMode(enabled bool) {
 
 // showToast displays a temporary notification in the bottom-right corner.
 // It auto-hides after 3 seconds.
+// confirmResultMu guards currentConfirmResultCh: the consumer goroutine installs
+// the channel of the prompt it is showing and the modal's input handlers answer
+// through it. Without the guard a stray keypress could write to the channel of a
+// prompt that is no longer on screen.
+var confirmResultMu sync.Mutex
+
+// setConfirmResultTarget points the modal's answer handlers at ch.
+func setConfirmResultTarget(ch chan bool) {
+	confirmResultMu.Lock()
+	currentConfirmResultCh = ch
+	confirmResultMu.Unlock()
+}
+
+// clearConfirmResultTarget unhooks ch, but only if it is still the current one.
+func clearConfirmResultTarget(ch chan bool) {
+	confirmResultMu.Lock()
+	if currentConfirmResultCh == ch {
+		currentConfirmResultCh = nil
+	}
+	confirmResultMu.Unlock()
+}
+
+// answerConfirm delivers the modal's answer without ever blocking the tview
+// event goroutine. A second keypress (or a press after the request was
+// withdrawn) has nobody listening, and a blocking send there freezes the UI.
+func answerConfirm(approved bool) bool {
+	confirmResultMu.Lock()
+	ch := currentConfirmResultCh
+	confirmResultMu.Unlock()
+	if ch == nil {
+		return false
+	}
+	select {
+	case ch <- approved:
+		return true
+	default:
+		return false
+	}
+}
+
 func showToast(title, message string) {
 	if cfg.UseNotifySend {
 		_ = notifySend(title, message)
@@ -358,19 +399,47 @@ func initTUI() {
 		defer tools.UnregisterConfirmConsumer()
 		for req := range tools.ConfirmChan {
 			if app == nil {
-				req.Result <- false
+				select {
+				case req.Result <- false:
+				default:
+				}
 				continue
 			}
 			resultCh := make(chan bool, 1)
-			currentConfirmResultCh = resultCh
+			setConfirmResultTarget(resultCh)
 			confirmModal.SetText(fmt.Sprintf(
 				"⚠️ LLM is requesting a dangerous command:\n\n%s\n\nTool: %s\n\nDo you want to allow this?",
 				req.Command, req.ToolName))
 			app.QueueUpdateDraw(func() {
-				pages.AddPage("confirm", confirmModal, true, true)
+				pages.AddPage(confirmPageName, confirmModal, true, true)
 			})
-			approved := <-resultCh
-			req.Result <- approved
+			// Three ways out, so the modal can never outlive its request: an
+			// answer, the requester withdrawing it (timeout/interrupt), or this
+			// side's own deadline as a backstop if the withdraw is missed.
+			var approved bool
+			answered := false
+			select {
+			case approved = <-resultCh:
+				answered = true
+			case <-req.Withdraw:
+			case <-time.After(tools.ConfirmTimeout):
+			}
+			clearConfirmResultTarget(resultCh)
+			if answered {
+				select {
+				case req.Result <- approved:
+				default:
+				}
+			} else {
+				// Take the stale prompt down: leaving it up is what made every
+				// later confirmation fail instantly behind a dead window.
+				app.QueueUpdateDraw(func() {
+					if pages.HasPage(confirmPageName) {
+						pages.RemovePage(confirmPageName)
+					}
+					pages.SwitchToPage("main")
+				})
+			}
 		}
 	}()
 	tview.Styles = colorschemes["default"]
@@ -443,26 +512,25 @@ func initTUI() {
 		SetButtonBackgroundColor(tcell.ColorBlack).
 		SetButtonTextColor(tcell.ColorWhite).
 		SetDoneFunc(func(buttonIndex int, buttonLabel string) {
-			approved := buttonLabel == "Yes"
-			currentConfirmResultCh <- approved
+			answerConfirm(buttonLabel == "Yes")
 			pages.SwitchToPage("main")
 		})
 	confirmModal.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		// Esc means "No": it belongs to the modal now that the global bindings
 		// let an open page handle its own keys.
 		if event.Key() == tcell.KeyEscape {
-			currentConfirmResultCh <- false
+			answerConfirm(false)
 			pages.SwitchToPage("main")
 			return nil
 		}
 		if event.Key() == tcell.KeyRune {
 			switch event.Rune() {
 			case 'y', 'Y':
-				currentConfirmResultCh <- true
+				answerConfirm(true)
 				pages.SwitchToPage("main")
 				return nil
 			case 'n', 'N', 'x', 'X':
-				currentConfirmResultCh <- false
+				answerConfirm(false)
 				pages.SwitchToPage("main")
 				return nil
 			}
@@ -1100,6 +1168,11 @@ func initTUI() {
 			if !cancelInFlightRequest() {
 				logger.Debug("F6: no request in flight to cancel")
 			}
+			// A tool parked on a confirmation prompt is not in the read loop
+			// either; without this F6 left it waiting for the full timeout.
+			if tools.CancelPendingConfirmation() {
+				logger.Info("F6: withdrew a pending confirmation prompt")
+			}
 			botRespMode.Store(false)
 			toolRunningMode.Store(false)
 			return nil
@@ -1520,11 +1593,12 @@ func initTUI() {
 			} else {
 				go func() {
 					resultCh := make(chan bool, 1)
-					currentConfirmResultCh = resultCh
+					setConfirmResultTarget(resultCh)
 					app.QueueUpdateDraw(func() {
 						pages.AddPage(confirmPageName, confirmModal, true, true)
 					})
 					approved := <-resultCh
+					clearConfirmResultTarget(resultCh)
 					if !approved {
 						return
 					}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -31,12 +32,10 @@ import (
 //	confirm- needs judgement. Asked only when a human is actually present; with
 //	         nobody to ask, the default is deny.
 
-const (
-	// ConfirmTimeout bounds how long we wait for a human who has already been
-	// shown the prompt. A consumer that dies mid-prompt must not wedge the
-	// process; the safe answer is no.
-	ConfirmTimeout = 2 * time.Minute
-)
+// ConfirmTimeout bounds how long we wait for a human who has already been shown
+// the prompt. A consumer that dies mid-prompt must not wedge the process; the
+// safe answer is no. A var rather than a const so tests can shorten it.
+var ConfirmTimeout = 2 * time.Minute
 
 // ConfirmChan carries confirmation requests to the UI. Buffered(1) so the send
 // side can be non-blocking; a full channel means the UI is already showing a
@@ -48,11 +47,83 @@ var ConfirmChan = make(chan ConfirmRequest, 1)
 // than parking a goroutine on a channel nobody will read.
 var confirmConsumer atomic.Bool
 
+// ConfirmOutcome says why a confirmation ended the way it did. The tool error
+// the model sees and the log line both come from it: "a human did not approve
+// this command" was previously reported for a timeout, a busy prompt queue and
+// an explicit "No" alike, which made the log useless for telling them apart.
+type ConfirmOutcome int
+
+const (
+	ConfirmApproved ConfirmOutcome = iota
+	ConfirmDeniedByUser
+	ConfirmNoConsumer
+	ConfirmUIBusy
+	ConfirmTimedOut
+	ConfirmCancelled
+)
+
+func (o ConfirmOutcome) String() string {
+	switch o {
+	case ConfirmApproved:
+		return "approved"
+	case ConfirmDeniedByUser:
+		return "denied_by_user"
+	case ConfirmNoConsumer:
+		return "no_consumer"
+	case ConfirmUIBusy:
+		return "ui_busy"
+	case ConfirmTimedOut:
+		return "timeout"
+	case ConfirmCancelled:
+		return "cancelled"
+	default:
+		return "unknown"
+	}
+}
+
 type ConfirmRequest struct {
+	// ID identifies this request, so an answer can only ever be credited to the
+	// prompt it was shown for.
+	ID       uint64
 	ToolName string
 	Command  string
 	ToolArgs map[string]string
 	Result   chan<- bool
+	// Withdraw is closed by the requester when the prompt is no longer valid
+	// (timeout, interrupt, round cancelled). The UI must take the modal down:
+	// a prompt that outlives its request is what made every later dangerous
+	// command fail instantly behind a stale window.
+	Withdraw <-chan struct{}
+}
+
+// pendingConfirm is the request currently waiting for an answer, so F6 and
+// barge-in can withdraw it instead of leaving the tool parked for ConfirmTimeout.
+var (
+	pendingConfirmMu sync.Mutex
+	pendingConfirm   *pendingConfirmState
+	confirmSeq       atomic.Uint64
+)
+
+type pendingConfirmState struct {
+	withdraw chan struct{}
+	once     sync.Once
+}
+
+func (p *pendingConfirmState) withdrawNow() {
+	p.once.Do(func() { close(p.withdraw) })
+}
+
+// CancelPendingConfirmation withdraws the prompt on screen, if any, and unblocks
+// the waiting tool with ConfirmCancelled. Called by F6 and by live barge-in.
+func CancelPendingConfirmation() bool {
+	pendingConfirmMu.Lock()
+	p := pendingConfirm
+	pendingConfirmMu.Unlock()
+	if p == nil {
+		return false
+	}
+	p.withdrawNow()
+	return true
 }
 
 // RegisterConfirmConsumer marks a UI as listening on ConfirmChan. Called by the
@@ -69,27 +140,46 @@ func HasConfirmConsumer() bool { return confirmConsumer.Load() }
 // consumer it denies immediately, and even with one it gives up after
 // ConfirmTimeout. Default-deny throughout - the failure mode of a missing or
 // unresponsive UI should be "did not run", not "ran anyway".
-func RequestConfirmation(req ConfirmRequest) bool {
+//
+// The returned outcome is what lets the caller say *why* nothing ran.
+func RequestConfirmation(req ConfirmRequest) (bool, ConfirmOutcome) {
 	if !confirmConsumer.Load() {
-		return false
+		return false, ConfirmNoConsumer
 	}
+	state := &pendingConfirmState{withdraw: make(chan struct{})}
 	resultCh := make(chan bool, 1)
+	req.ID = confirmSeq.Add(1)
+	req.Result = resultCh
+	req.Withdraw = state.withdraw
 	select {
-	case ConfirmChan <- ConfirmRequest{
-		ToolName: req.ToolName,
-		Command:  req.Command,
-		ToolArgs: req.ToolArgs,
-		Result:   resultCh,
-	}:
+	case ConfirmChan <- req:
 	default:
 		// Buffer full: a prompt is already pending. Deny rather than queue.
-		return false
+		return false, ConfirmUIBusy
 	}
+	pendingConfirmMu.Lock()
+	pendingConfirm = state
+	pendingConfirmMu.Unlock()
+	defer func() {
+		pendingConfirmMu.Lock()
+		if pendingConfirm == state {
+			pendingConfirm = nil
+		}
+		pendingConfirmMu.Unlock()
+	}()
 	select {
 	case approved := <-resultCh:
-		return approved
+		if approved {
+			return true, ConfirmApproved
+		}
+		return false, ConfirmDeniedByUser
 	case <-time.After(ConfirmTimeout):
-		return false
+		// Take the prompt down: it belongs to a request nobody is waiting for
+		// any more, and leaving it up is what blocked every later prompt.
+		state.withdrawNow()
+		return false, ConfirmTimedOut
+	case <-state.withdraw:
+		return false, ConfirmCancelled
 	}
 }
 
@@ -194,12 +284,12 @@ func EnforceCommandPolicy(toolName, command string) error {
 			}
 		}
 	}
-	// Confirmation only where a human exists. In mission mode this is skipped
-	// entirely and the confirm list is advisory - which is the pre-existing
-	// behaviour, and the reason the veto list above exists.
+	// Confirmation only where a human exists. In CLI and mission mode nobody is
+	// listening, so RequestConfirmation reports no_consumer and the command is
+	// refused; that is the reason the veto list above has to stand on its own.
 	for _, argv := range policyArgv(command) {
 		if label, dangerous := confirmCommand(argv); dangerous {
-			approved := RequestConfirmation(ConfirmRequest{
+			approved, outcome := RequestConfirmation(ConfirmRequest{
 				ToolName: toolName,
 				Command:  command,
 				ToolArgs: map[string]string{"command": command},
@@ -207,18 +297,38 @@ func EnforceCommandPolicy(toolName, command string) error {
 			if approved {
 				return nil
 			}
-			reason := "a human did not approve this command"
-			if !HasConfirmConsumer() {
-				reason = fmt.Sprintf("%s, and this mode has no interactive user to ask "+
-					"(CLI and mission run unattended)", label)
-			}
 			if logger != nil {
-				logger.Info("dangerous command denied", "command", strings.Join(argv, " "), "label", label)
+				logger.Info("dangerous command denied", "command", strings.Join(argv, " "),
+					"label", label, "outcome", outcome.String())
 			}
-			return &models.ToolError{Code: models.CodeDenied, Msg: reason}
+			return &models.ToolError{Code: models.CodeDenied, Msg: confirmDenialReason(label, outcome)}
 		}
 	}
 	return nil
+}
+
+// confirmDenialReason turns an outcome into the sentence the model reads. Each
+// case says what actually happened, so a timeout is not reported as a refusal
+// and a busy prompt queue is not reported as a human's decision.
+func confirmDenialReason(label string, outcome ConfirmOutcome) string {
+	switch outcome {
+	case ConfirmDeniedByUser:
+		return fmt.Sprintf("%s: the user declined this command", label)
+	case ConfirmNoConsumer:
+		return fmt.Sprintf("%s, and this mode has no interactive user to ask "+
+			"(CLI and mission run unattended)", label)
+	case ConfirmUIBusy:
+		return fmt.Sprintf("%s: another confirmation is already waiting on screen, "+
+			"so this command was not run. Ask again once it is answered.", label)
+	case ConfirmTimedOut:
+		return fmt.Sprintf("%s: nobody answered the confirmation prompt in time, "+
+			"so the command was not run", label)
+	case ConfirmCancelled:
+		return fmt.Sprintf("%s: the confirmation was cancelled (interrupt), "+
+			"so the command was not run", label)
+	default:
+		return fmt.Sprintf("%s: not approved, so the command was not run", label)
+	}
 }
 
 // policyArgv flattens a command line into the argument vectors the policy rules

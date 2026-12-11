@@ -280,3 +280,35 @@ func TestTruncateToRuneBoundary(t *testing.T) {
 		})
 	}
 }
+
+// TestAnswerConfirmNeverBlocks covers the modal's answer path: the channel holds
+// one answer, so a second keypress (or one arriving after the request was
+// withdrawn) has no listener. A blocking send on the tview event goroutine there
+// is a frozen UI.
+func TestAnswerConfirmNeverBlocks(t *testing.T) {
+	clearConfirmResultTarget(nil)
+	if answerConfirm(true) {
+		t.Fatal("answerConfirm reported delivery with no prompt installed")
+	}
+
+	ch := make(chan bool, 1)
+	setConfirmResultTarget(ch)
+	defer clearConfirmResultTarget(ch)
+
+	if !answerConfirm(true) {
+		t.Fatal("first answer should be delivered")
+	}
+	done := make(chan bool, 1)
+	go func() { done <- answerConfirm(false) }() // buffer is full now
+	select {
+	case delivered := <-done:
+		if delivered {
+			t.Fatal("second answer reported delivery but the channel was full")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("answerConfirm blocked on a full answer channel")
+	}
+	if got := <-ch; !got {
+		t.Fatal("the first answer was not the one delivered")
+	}
+}

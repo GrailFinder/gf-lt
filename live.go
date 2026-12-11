@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"gf-lt/models"
+	"gf-lt/tools"
 )
 
 // Live conversation mode.
@@ -200,6 +201,9 @@ func handleLiveTranscript(text string) {
 		// chatRound for this new message resets interruptResp when it starts.
 		interruptResp.Store(true)
 		cancelInFlightRequest()
+		// A tool parked on a confirmation prompt is not streaming; withdraw the
+		// prompt so barge-in actually takes effect.
+		tools.CancelPendingConfirmation()
 		botRespMode.Store(false)
 		signalTTSDone()
 		logger.Info("live: barge-in", "text", text, "llm_busy", llmBusy, "tts_busy", ttsBusy)

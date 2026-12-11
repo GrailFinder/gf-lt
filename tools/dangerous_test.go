@@ -19,15 +19,23 @@ func TestConfirmationDoesNotBlockWithoutAConsumer(t *testing.T) {
 		t.Fatal("no consumer should be registered in a test")
 	}
 
-	done := make(chan bool, 1)
+	type answer struct {
+		approved bool
+		outcome  ConfirmOutcome
+	}
+	done := make(chan answer, 1)
 	go func() {
-		done <- RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm -rf /"})
+		approved, outcome := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm -rf /"})
+		done <- answer{approved, outcome}
 	}()
 
 	select {
-	case approved := <-done:
-		if approved {
+	case got := <-done:
+		if got.approved {
 			t.Error("with no consumer available, the answer must be deny")
+		}
+		if got.outcome != ConfirmNoConsumer {
+			t.Errorf("outcome = %s, want no_consumer", got.outcome)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("DEADLOCK: RequestConfirmation blocked with no consumer")
@@ -43,7 +51,8 @@ func TestConfirmationDeniesWhenConsumerIsGone(t *testing.T) {
 
 	done := make(chan bool, 1)
 	go func() {
-		done <- RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+		approved, _ := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+		done <- approved
 	}()
 	select {
 	case approved := <-done:
@@ -62,8 +71,110 @@ func TestConfirmationAnswersThroughAChannel(t *testing.T) {
 		req := <-ConfirmChan
 		req.Result <- true
 	}()
-	if !RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"}) {
+	approved, outcome := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+	if !approved {
 		t.Error("an approving consumer should let the command through")
+	}
+	if outcome != ConfirmApproved {
+		t.Errorf("outcome = %s, want approved", outcome)
+	}
+}
+
+// TestConfirmationOutcomes covers the paths that used to be indistinguishable:
+// a timeout, a busy prompt queue and a human "No" all reported "a human did not
+// approve this command", which made the log useless for diagnosis.
+func TestConfirmationOutcomes(t *testing.T) {
+	t.Run("denied by user", func(t *testing.T) {
+		RegisterConfirmConsumer()
+		defer UnregisterConfirmConsumer()
+		go func() {
+			req := <-ConfirmChan
+			req.Result <- false
+		}()
+		approved, outcome := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+		if approved || outcome != ConfirmDeniedByUser {
+			t.Fatalf("got (%v, %s), want (false, denied_by_user)", approved, outcome)
+		}
+	})
+
+	t.Run("ui busy", func(t *testing.T) {
+		RegisterConfirmConsumer()
+		defer UnregisterConfirmConsumer()
+		// A prompt is already in the queue and nobody is draining it.
+		ConfirmChan <- ConfirmRequest{ToolName: "bash", Command: "pending"}
+		defer func() { <-ConfirmChan }()
+		approved, outcome := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+		if approved || outcome != ConfirmUIBusy {
+			t.Fatalf("got (%v, %s), want (false, ui_busy)", approved, outcome)
+		}
+	})
+
+	t.Run("timeout withdraws the prompt", func(t *testing.T) {
+		orig := ConfirmTimeout
+		ConfirmTimeout = 100 * time.Millisecond
+		defer func() { ConfirmTimeout = orig }()
+		RegisterConfirmConsumer()
+		defer UnregisterConfirmConsumer()
+
+		withdrawn := make(chan struct{})
+		go func() {
+			req := <-ConfirmChan
+			// The UI shows the prompt and waits; the tool gives up first.
+			<-req.Withdraw
+			close(withdrawn)
+		}()
+		approved, outcome := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+		if approved || outcome != ConfirmTimedOut {
+			t.Fatalf("got (%v, %s), want (false, timeout)", approved, outcome)
+		}
+		select {
+		case <-withdrawn:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the prompt was not withdrawn on timeout")
+		}
+	})
+
+	t.Run("interrupt cancels the wait", func(t *testing.T) {
+		RegisterConfirmConsumer()
+		defer UnregisterConfirmConsumer()
+
+		shown := make(chan ConfirmRequest, 1)
+		go func() {
+			req := <-ConfirmChan
+			shown <- req
+			// No answer: the request must be withdrawn by the interrupt.
+		}()
+		go func() {
+			<-shown
+			CancelPendingConfirmation()
+		}()
+		approved, outcome := RequestConfirmation(ConfirmRequest{ToolName: "bash", Command: "rm x"})
+		if approved || outcome != ConfirmCancelled {
+			t.Fatalf("got (%v, %s), want (false, cancelled)", approved, outcome)
+		}
+	})
+}
+
+// TestConfirmDenialReason pins that each outcome says what actually happened.
+func TestConfirmDenialReason(t *testing.T) {
+	cases := []struct {
+		outcome ConfirmOutcome
+		want    string
+	}{
+		{ConfirmDeniedByUser, "the user declined"},
+		{ConfirmNoConsumer, "no interactive user"},
+		{ConfirmUIBusy, "already waiting on screen"},
+		{ConfirmTimedOut, "nobody answered"},
+		{ConfirmCancelled, "cancelled (interrupt)"},
+	}
+	for _, tc := range cases {
+		got := confirmDenialReason("rm (delete file)", tc.outcome)
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("confirmDenialReason(%s) = %q, want it to contain %q", tc.outcome, got, tc.want)
+		}
+		if strings.Contains(got, "a human did not approve") {
+			t.Errorf("outcome %s still reports the old blanket message: %q", tc.outcome, got)
+		}
 	}
 }
 
