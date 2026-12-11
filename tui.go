@@ -12,7 +12,10 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -470,30 +473,25 @@ func initTUI() {
 		SetPlaceholder("input is multiline; press <Enter> to start the next line;\npress <Esc> to send the message.")
 	textArea.SetBorder(true).SetTitle("input")
 	textArea.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyInsert {
-			text, err := readFromClipboard()
-			if err != nil {
-				logger.Error("failed to read clipboard", "error", err)
-				return event
-			}
-			maxPaste := 100000
-			if len(text) > maxPaste {
-				text = text[:maxPaste]
-				showToast("paste truncated", "pasted text exceeded 100KB limit")
-			}
-			current := textArea.GetText()
-			textArea.SetText(current+text, true)
-			return nil
+		if event.Key() != tcell.KeyInsert {
+			return event
 		}
-		return event
+		// Shift+Insert is the terminal's own paste: xterm and friends send it as
+		// KeyInsert with ModShift and then stream the selection in as input.
+		// Reading the clipboard here as well duplicates the text, and doing that
+		// read on the event goroutine while the terminal is still writing the
+		// paste is how the two sides end up waiting on each other.
+		if event.Modifiers()&tcell.ModShift != 0 {
+			return event
+		}
+		pasteFromClipboardAsync()
+		return nil
 	})
 	// Grow the input as soon as its text changes rather than waiting for the
 	// resize ticker: the TextArea scrolls its first line out of view when the
 	// cursor drops below the still-small box, and doing the layout in the same
 	// frame keeps that from ever being visible.
-	textArea.SetChangedFunc(func() {
-		resizeTextArea()
-	})
+	textArea.SetChangedFunc(scheduleTextAreaResize)
 	textView = tview.NewTextView().
 		SetDynamicColors(true).
 		SetRegions(true).
@@ -898,7 +896,10 @@ func initTUI() {
 		return nil
 	})
 	//
-	textArea.SetMovedFunc(updateStatusLine)
+	textArea.SetMovedFunc(func() {
+		taResizeDirty.Store(true)
+		updateStatusLine()
+	})
 	updateStatusLine()
 	textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
 	colorText()
@@ -1031,9 +1032,9 @@ func initTUI() {
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
 			// go chatRound("", cfg.UserRole, textView, true, false)
 			if cfg.TTS_ENABLED {
-				TTSDoneChan <- true
+				signalTTSDone()
 			}
-			chatRoundChan <- &models.ChatRoundReq{Role: cfg.UserRole, Regen: true}
+			enqueueChatRound(&models.ChatRoundReq{Role: cfg.UserRole, Regen: true})
 			return nil
 		}
 		if event.Key() == tcell.KeyF3 && !botRespMode.Load() {
@@ -1054,7 +1055,7 @@ func initTUI() {
 			popConversationUnit()
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
 			if cfg.TTS_ENABLED {
-				TTSDoneChan <- true
+				signalTTSDone()
 			}
 			colorText()
 			return nil
@@ -1093,6 +1094,12 @@ func initTUI() {
 		}
 		if event.Key() == tcell.KeyF6 {
 			interruptResp.Store(true)
+			// Also tear the request down: while the model has not produced its
+			// first byte the read loop is not running, so the flag alone would
+			// not be noticed until the server finally answers.
+			if !cancelInFlightRequest() {
+				logger.Debug("F6: no request in flight to cancel")
+			}
 			botRespMode.Store(false)
 			toolRunningMode.Store(false)
 			return nil
@@ -1338,17 +1345,17 @@ func initTUI() {
 		}
 		// I need keybind for tts to shut up
 		if event.Key() == tcell.KeyCtrlA && cfg.TTS_ENABLED {
-			TTSDoneChan <- true
+			signalTTSDone()
 		}
 		if event.Key() == tcell.KeyRune && event.Rune() == '0' && event.Modifiers()&tcell.ModAlt != 0 && cfg.TTS_ENABLED {
 			if idx := lastNonStampIndex(chatBody.Messages); idx >= 0 {
 				// Stop any currently playing TTS first
-				TTSDoneChan <- true
+				signalTTSDone()
 				lastMsg := chatBody.Messages[idx]
 				cleanedText := models.CleanText(lastMsg.GetText())
 				if cleanedText != "" {
-					TTSTextChan <- cleanedText
-					TTSFlushChan <- true
+					ttsTextQueued(cleanedText)
+					signalTTSFlush()
 				}
 			}
 			return nil
@@ -1637,6 +1644,92 @@ func startOverlayTicker() {
 
 // textAreaContentLines returns the number of visual rows the text currently in
 // textArea occupies, taking soft wrapping into account.
+// taResizeDirty marks the input layout as stale: set by a text change, a
+// cursor move, or a clipboard paste, consumed by the resize ticker.
+var taResizeDirty atomic.Bool
+
+// taLastResizeLen is the text length seen by the last scheduleTextAreaResize
+// call, used to tell a keystroke from a bulk paste.
+var taLastResizeLen int
+
+// taImmediateResizeDelta is how much the input may grow and still be re-laid out
+// in the same frame. Ordinary typing stays well under it, so the box keeps
+// growing as the cursor reaches the bottom edge (the reason this is not simply
+// left to the ticker).
+const taImmediateResizeDelta = 256
+
+// clipboardReadInFlight keeps repeated Insert presses from spawning a pile of
+// clipboard readers.
+var clipboardReadInFlight atomic.Bool
+
+// scheduleTextAreaResize sizes the input box to its content without doing a
+// full relayout per character.
+//
+// A paste that arrives as individual key events (a terminal without bracketed
+// paste, or Shift+Insert on one that streams it) is one text change per rune,
+// and resizeTextArea() measures every line of the whole buffer - quadratic in
+// the paste size, which is what a paste-freeze is made of. Small edits relayout
+// immediately, bulk changes are folded into the next ticker pass.
+func scheduleTextAreaResize() {
+	if textArea == nil {
+		return
+	}
+	n := len(textArea.GetText())
+	delta := n - taLastResizeLen
+	taLastResizeLen = n
+	if delta < 0 || delta > taImmediateResizeDelta {
+		taResizeDirty.Store(true)
+		return
+	}
+	resizeTextArea()
+}
+
+// pasteFromClipboardAsync reads the clipboard off the tview event goroutine.
+//
+// readFromClipboard shells out to xclip/wl-paste, which block until the
+// selection owner answers - and that owner can be a dying app or a Wayland
+// client behind XWayland. Waiting for it on the event goroutine means no
+// redraw and no key handling for as long as it takes, which looks exactly like
+// a frozen TUI.
+func pasteFromClipboardAsync() {
+	if !clipboardReadInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer clipboardReadInFlight.Store(false)
+		text, err := readFromClipboard()
+		if err != nil {
+			if logger != nil {
+				logger.Error("failed to read clipboard", "error", err)
+			}
+			return
+		}
+		const maxPaste = 100000
+		if len(text) > maxPaste {
+			text = truncateToRuneBoundary(text, maxPaste)
+			showToast("paste truncated", "pasted text exceeded 100KB limit")
+		}
+		if app == nil || textArea == nil {
+			return
+		}
+		app.QueueUpdateDraw(func() {
+			textArea.SetText(textArea.GetText()+text, true)
+		})
+	}()
+}
+
+// truncateToRuneBoundary cuts s to at most max bytes without splitting a UTF-8
+// sequence, so a truncated paste does not render as replacement characters.
+func truncateToRuneBoundary(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
 func textAreaContentLines() int {
 	_, _, width, _ := textArea.GetInnerRect()
 	if width <= 0 {
@@ -1703,10 +1796,14 @@ func startTAResizeTicker() {
 	defer ticker.Stop()
 	for range ticker.C {
 		// Draw, don't just resize: fixing the scroll offset only has an effect
-		// once the widget is drawn again.
+		// once the widget is drawn again. Only do it when a change or a cursor
+		// move was recorded - an unconditional redraw every 300ms re-lays out
+		// the whole transcript for nothing.
+		if !taResizeDirty.Swap(false) {
+			continue
+		}
 		app.QueueUpdateDraw(func() {
-			if resizeTextArea() {
-			}
+			resizeTextArea()
 		})
 	}
 }

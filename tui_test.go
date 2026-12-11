@@ -1,8 +1,11 @@
 package main
 
 import (
+	"gf-lt/models"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -187,5 +190,93 @@ func TestHelpPageClosesOnEsc(t *testing.T) {
 	}
 	if pages.HasPage(helpPage) {
 		t.Error("x should close the help page")
+	}
+}
+
+// TestEnqueueChatRoundNeverBlocks covers the deadlock that froze the TUI: the
+// queue holds one request, and chatRound re-enqueues a continuation from inside
+// the goroutine that is supposed to drain it. A blocking send there hangs the
+// whole program as soon as the user queued a message mid-round.
+func TestEnqueueChatRoundNeverBlocks(t *testing.T) {
+	// A local queue of the same depth: the real chatRoundChan is drained by the
+	// watcher that init() starts, which would race a fullness assertion.
+	queue := make(chan *models.ChatRoundReq, 1)
+	done := make(chan bool, 1)
+	go func() {
+		first := enqueueRound(queue, &models.ChatRoundReq{Role: "user"})
+		second := enqueueRound(queue, &models.ChatRoundReq{Role: "assistant"}) // queue is full now
+		done <- first && !second
+	}()
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("expected first enqueue to succeed and second to be dropped")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("enqueueRound blocked on a full queue")
+	}
+	<-queue // drain
+}
+
+// TestTTSSignalsNeverBlock covers the Freeze-on-F6 path: the orator only reads
+// these channels between Speak() calls, and Speak is a blocking HTTP POST plus
+// playback, so a plain send parks the caller (the event goroutine) for as long
+// as the speech server takes.
+func TestTTSSignalsNeverBlock(t *testing.T) {
+	// Fill both one-slot channels so every signal has to be dropped.
+	select {
+	case TTSFlushChan <- true:
+	default:
+	}
+	select {
+	case TTSDoneChan <- true:
+	default:
+	}
+	done := make(chan struct{})
+	go func() {
+		signalTTSFlush()
+		signalTTSFlush()
+		signalTTSDone()
+		signalTTSDone()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TTS signal helpers blocked on a full channel")
+	}
+	// Leave the channels as we found them.
+	for len(TTSFlushChan) > 0 {
+		<-TTSFlushChan
+	}
+	for len(TTSDoneChan) > 0 {
+		<-TTSDoneChan
+	}
+}
+
+func TestTruncateToRuneBoundary(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"under limit", "abc", 10, "abc"},
+		{"exact limit", "abc", 3, "abc"},
+		{"ascii cut", "abcdef", 4, "abcd"},
+		// "é" is two bytes; cutting at 2 would split it.
+		{"multi-byte cut", "aéé", 2, "a"},
+		{"multi-byte fits", "aéé", 3, "aé"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateToRuneBoundary(tc.in, tc.max)
+			if got != tc.want {
+				t.Errorf("truncateToRuneBoundary(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("result is not valid UTF-8: %q", got)
+			}
+		})
 	}
 }

@@ -1,5 +1,6 @@
 package main
 import (
+	"context"
 	"gf-lt/config"
 	"gf-lt/models"
 	"io"
@@ -7,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 )
 func TestConsolidateConsecutiveAssistantMessages(t *testing.T) {
 	// Mock config for testing
@@ -701,4 +703,48 @@ func TestFindCallIgnoresToolCallOnChatEndpoint(t *testing.T) {
 		os.Remove("/tmp/gflt-should-not-run")
 		t.Fatal("the tool documented in the answer was actually executed")
 	}
+}
+
+// TestCancelInFlightRequest covers the F6 path: while httpClient.Do is waiting
+// for the first byte there is no read loop to notice interruptResp, so the
+// request itself has to be cancellable.
+func TestCancelInFlightRequest(t *testing.T) {
+	// Nothing streaming: no-op, no panic.
+	if cancelInFlightRequest() {
+		t.Fatal("cancelInFlightRequest reported a request when none was registered")
+	}
+
+	requireCtx, requireCancel := context.WithCancel(context.Background())
+	clear := setInFlightCancel(requireCancel)
+	if !cancelInFlightRequest() {
+		t.Fatal("cancelInFlightRequest found no request after setInFlightCancel")
+	}
+	select {
+	case <-requireCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("context was not cancelled")
+	}
+	clear()
+	if cancelInFlightRequest() {
+		t.Fatal("cancelInFlightRequest cancelled an already-cleared request")
+	}
+
+	// A stale clear must not unhook the round that replaced it.
+	ctxA, cancelA := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	clearA := setInFlightCancel(cancelA)
+	setInFlightCancel(cancelB)
+	clearA()
+	if !cancelInFlightRequest() {
+		t.Fatal("stale clear unhooked the current request")
+	}
+	select {
+	case <-ctxB.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the current request was not the one cancelled")
+	}
+	if ctxA.Err() != nil {
+		t.Fatal("the replaced request was cancelled")
+	}
+	cancelA()
 }

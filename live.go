@@ -199,11 +199,9 @@ func handleLiveTranscript(text string) {
 		// Barge in: abort the running LLM stream and cut TTS playback. The
 		// chatRound for this new message resets interruptResp when it starts.
 		interruptResp.Store(true)
+		cancelInFlightRequest()
 		botRespMode.Store(false)
-		select {
-		case TTSDoneChan <- true:
-		default:
-		}
+		signalTTSDone()
 		logger.Info("live: barge-in", "text", text, "llm_busy", llmBusy, "tts_busy", ttsBusy)
 	}
 

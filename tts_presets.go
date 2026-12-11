@@ -43,3 +43,48 @@ func applyTTSPreset(name string) {
 	updateStatusLine()
 	showToast("tts model", "using "+name)
 }
+
+// Signalling helpers for the TTS channels.
+//
+// The orator reads TTSTextChan/TTSFlushChan/TTSDoneChan from a select, but only
+// while it is not inside Speak() - and Speak is a blocking HTTP POST plus audio
+// playback. The flush/done channels hold one element, so a plain send parks the
+// caller until the orator comes back around. Two of these callers are the tview
+// event goroutine (Ctrl+A to shush, Alt+0 to replay) and the chat goroutine that
+// finishes a reply: parking either one is what a "frozen TUI" looks like. A
+// dropped signal is harmless - the orator is already mid-speech, which is
+// exactly the state the signal was asking it to leave.
+func signalTTSFlush() {
+	select {
+	case TTSFlushChan <- true:
+	default:
+		if logger != nil {
+			logger.Debug("tts flush signal dropped, orator is busy")
+		}
+	}
+}
+
+func signalTTSDone() {
+	select {
+	case TTSDoneChan <- true:
+	default:
+		if logger != nil {
+			logger.Debug("tts stop signal dropped, orator is busy")
+		}
+	}
+}
+
+// ttsTextQueued reports whether a chunk made it into the orator's queue without
+// blocking. TTSTextChan is buffered at 10000, so a full queue means the orator
+// is stuck somewhere; dropping narration beats freezing the reply.
+func ttsTextQueued(chunk string) bool {
+	select {
+	case TTSTextChan <- chunk:
+		return true
+	default:
+		if logger != nil {
+			logger.Debug("tts text queue full, dropping chunk")
+		}
+		return false
+	}
+}

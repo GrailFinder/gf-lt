@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gf-lt/config"
 	"gf-lt/models"
@@ -32,19 +33,23 @@ import (
 )
 
 var (
-	httpClient             = &http.Client{}
-	cfg                    *config.Config
-	logger                 *slog.Logger
-	logLevel               = new(slog.LevelVar)
-	ctx, cancel            = context.WithCancel(context.Background())
-	activeChatName         string
-	chatRoundChan          = make(chan *models.ChatRoundReq, 1)
-	chunkChan              = make(chan string, 10)
-	streamDone             = make(chan bool, 1)
-	chatBody               *models.ChatBody
-	store                  storage.FullRepo
-	defaultStarter         = []models.RoleMsg{}
-	interruptResp          atomic.Bool
+	httpClient     = &http.Client{}
+	cfg            *config.Config
+	logger         *slog.Logger
+	logLevel       = new(slog.LevelVar)
+	ctx, cancel    = context.WithCancel(context.Background())
+	activeChatName string
+	chatRoundChan  = make(chan *models.ChatRoundReq, 1)
+	chunkChan      = make(chan string, 10)
+	streamDone     = make(chan bool, 1)
+	chatBody       *models.ChatBody
+	store          storage.FullRepo
+	defaultStarter = []models.RoleMsg{}
+	interruptResp  atomic.Bool
+	// inFlightReq aborts the HTTP request that is currently streaming, so F6 can
+	// also break out of the wait for the first byte (httpClient.Do blocks there,
+	// and nothing in the read loop is running to notice interruptResp).
+	inFlightReq            atomic.Pointer[inFlightRequest]
 	ragger                 *rag.RAG
 	chunkParser            ChunkParser
 	imagePathRe            = regexp.MustCompile(`\[image: ([^\]]+)\]`)
@@ -968,7 +973,17 @@ func sendMsgToLLM(body io.Reader) {
 		return
 	}
 
-	req, err := http.NewRequest("POST", cfg.CurrentAPI, bytes.NewReader(bodyBytes))
+	// The request gets its own cancel handle so F6 can tear it down instead of
+	// waiting for the next chunk. childCtx also carries the process shutdown
+	// signal, so quitting does not leave a stream running.
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	clearCancel := setInFlightCancel(cancelReq)
+	defer func() {
+		clearCancel()
+		cancelReq()
+	}()
+
+	req, err := http.NewRequestWithContext(reqCtx, "POST", cfg.CurrentAPI, bytes.NewReader(bodyBytes))
 	if err != nil {
 		logger.Error("newreq error", "error", err)
 		showToast("error", "apicall failed:"+err.Error())
@@ -987,6 +1002,13 @@ func sendMsgToLLM(body io.Reader) {
 	// nolint
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			// F6 (or barge-in, or shutdown) cancelled us; the round is being
+			// torn down on purpose, so say nothing about an "API error".
+			logger.Info("request cancelled before the response started", "link", cfg.CurrentAPI)
+			streamDone <- true
+			return
+		}
 		logger.Error("llamacpp api", "error", err)
 		showToast("error", "apicall failed:"+err.Error())
 		streamDone <- true
@@ -1070,6 +1092,13 @@ func sendMsgToLLM(body io.Reader) {
 		}
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
+			// A cancelled request surfaces here as "context canceled" (or a
+			// truncated read). That is F6 doing its job, not a broken stream.
+			if errors.Is(err, context.Canceled) || interruptResp.Load() {
+				logger.Info("request cancelled mid-stream", "link", cfg.CurrentAPI)
+				streamDone <- true
+				break
+			}
 			// Check if this is an EOF error and if the response contains detailed error information
 			if err == io.EOF {
 				// For streaming responses, we may have already consumed the error body
@@ -1206,6 +1235,38 @@ func sendMsgToLLM(body io.Reader) {
 
 func roleToIcon(role string) string {
 	return "<" + role + ">: "
+}
+
+// enqueueChatRound hands a round to chatWatcher without blocking the caller.
+//
+// chatRoundChan holds one queued request and its senders are the tview event
+// goroutine (Esc-to-send, private-message resume) and chatRound itself, which
+// re-enqueues a continuation after every tool call. A plain send from chatRound
+// therefore deadlocks the whole program whenever the user queued a message
+// while a round was running: the watcher parks inside chatRound waiting for
+// buffer space that only the watcher itself can free. Dropping the duplicate
+// is the safe trade - the queued round runs next and the tool results are
+// already in chatBody.Messages, so the model still sees them.
+func enqueueChatRound(req *models.ChatRoundReq) bool {
+	return enqueueRound(chatRoundChan, req)
+}
+
+// enqueueRound is enqueueChatRound with the channel passed in, so the
+// non-blocking contract can be tested without the process-wide watcher draining
+// the queue from under the test.
+func enqueueRound(ch chan *models.ChatRoundReq, req *models.ChatRoundReq) bool {
+	if req == nil || ch == nil {
+		return false
+	}
+	select {
+	case ch <- req:
+		return true
+	default:
+		if logger != nil {
+			logger.Warn("chatRoundChan is full, dropping round request", "role", req.Role)
+		}
+		return false
+	}
 }
 
 func chatWatcher(ctx context.Context) {
@@ -1418,7 +1479,7 @@ out:
 			}
 			// Send chunk to audio stream handler
 			if cfg.TTS_ENABLED {
-				TTSTextChan <- chunk
+				ttsTextQueued(chunk)
 			}
 		case <-streamDone:
 			// If the round was interrupted (F6 or live barge-in), drain the
@@ -1434,11 +1495,11 @@ out:
 					outputHandler.ScrollToEnd()
 				}
 				if cfg.TTS_ENABLED && !interrupted {
-					TTSTextChan <- chunk
+					ttsTextQueued(chunk)
 				}
 			}
 			if cfg.TTS_ENABLED && !interrupted {
-				TTSFlushChan <- true
+				signalTTSFlush()
 			}
 			break out
 		}
@@ -1725,7 +1786,7 @@ func handleBatchToolCalls(textContent string, toolCalls []models.ToolCall) bool 
 	crr := &models.ChatRoundReq{
 		Role: cfg.AssistantRole,
 	}
-	chatRoundChan <- crr
+	enqueueChatRound(crr)
 	return true
 }
 
@@ -1932,7 +1993,7 @@ func executeSingleToolCall(msgIdx int) {
 	if err := updateStorageChat(activeChatName, chatBody.Messages); err != nil {
 		logger.Warn("failed to update storage", "error", err, "name", activeChatName)
 	}
-	chatRoundChan <- &models.ChatRoundReq{Role: cfg.AssistantRole}
+	enqueueChatRound(&models.ChatRoundReq{Role: cfg.AssistantRole})
 }
 
 // textToolProtocolEnabled reports whether the current endpoint is supposed to
@@ -1951,6 +2012,36 @@ func textToolProtocolEnabled() bool {
 		return false
 	}
 	return chunkParser.GetAPIType() == models.APITypeCompletion
+}
+
+// inFlightRequest is the cancel handle of the stream that is currently running.
+// A pointer, so the clear path can tell "still mine" from "a newer round already
+// took over" without comparing func values (whose %p is the code pointer, not
+// the closure).
+type inFlightRequest struct {
+	cancel context.CancelFunc
+}
+
+// setInFlightCancel registers the cancel func of the request that is about to
+// stream and returns the func that clears it again. Clearing only unhooks the
+// entry if it is still the one that was installed.
+func setInFlightCancel(cancel context.CancelFunc) func() {
+	req := &inFlightRequest{cancel: cancel}
+	inFlightReq.Store(req)
+	return func() { inFlightReq.CompareAndSwap(req, nil) }
+}
+
+// cancelInFlightRequest aborts the streaming request, if any. Safe to call when
+// nothing is streaming. This is what makes F6 responsive while the model has not
+// produced its first token yet.
+func cancelInFlightRequest() bool {
+	req := inFlightReq.Load()
+	if req == nil {
+		return false
+	}
+	inFlightReq.CompareAndSwap(req, nil)
+	req.cancel()
+	return true
 }
 
 // findCall: adds chatRoundReq into the chatRoundChan and returns true if does
@@ -1976,7 +2067,7 @@ func findCall(msg, toolCall string) bool {
 				Role: cfg.AssistantRole,
 			}
 			// provoke next llm msg after failed tool call
-			chatRoundChan <- crr
+			enqueueChatRound(crr)
 			// chatRound("", cfg.AssistantRole, tv, false, false)
 			return true
 		}
@@ -2019,7 +2110,7 @@ func findCall(msg, toolCall string) bool {
 			crr := &models.ChatRoundReq{
 				Role: cfg.AssistantRole,
 			}
-			chatRoundChan <- crr
+			enqueueChatRound(crr)
 			return true
 		}
 		decodedJsStr = decodedJsStr[start : end+1]
@@ -2040,7 +2131,7 @@ func findCall(msg, toolCall string) bool {
 				Role: cfg.AssistantRole,
 			}
 			// provoke next llm msg after failed tool call
-			chatRoundChan <- crr
+			enqueueChatRound(crr)
 			return true
 		}
 		// Update lastToolCall with parsed function call
@@ -2187,7 +2278,7 @@ func findCall(msg, toolCall string) bool {
 	crr := &models.ChatRoundReq{
 		Role: cfg.AssistantRole,
 	}
-	chatRoundChan <- crr
+	enqueueChatRound(crr)
 	return true
 }
 

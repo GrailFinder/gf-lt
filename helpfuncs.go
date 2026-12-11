@@ -145,7 +145,7 @@ func stopTTSIfNotForUser(msg *models.RoleMsg) {
 	}
 	// stop tts if msg is not for user
 	if !slices.Contains(msg.KnownTo, viewingAs) && cfg.TTS_ENABLED {
-		TTSDoneChan <- true
+		signalTTSDone()
 	}
 }
 
@@ -1486,7 +1486,7 @@ func triggerPrivateMessageResponses(msg *models.RoleMsg) {
 	fmt.Fprintf(textView, "\n[-:-:b](%d) ", len(chatBody.Messages))
 	fmt.Fprint(textView, roleToIcon(recipient))
 	fmt.Fprint(textView, "[-:-:-]\n")
-	chatRoundChan <- crr
+	enqueueChatRound(crr)
 }
 
 func GetCardByRole(role string) *models.CharCard {
