@@ -89,10 +89,12 @@ props table (`Ctrl+P` → "Proactive").
   path — the chat window in the TUI, stdout in CLI, TTS if `TTS_ENABLED`.
 - The props table (`Ctrl+P`) carries the same switches (`Proactive enabled`,
   `Nudge style`, `Nudge interval`, `First nudge after start`, `Min quiet time`,
-  `Max nudges per day`). Changes apply immediately — the ticker re-reads them,
-  so enabling/disabling does not need a restart. Invalid values fall back to the
-  defaults and are logged; the values themselves are not written back to
-  `config.toml`, so edit it too if you want them to survive a restart.
+  `Max nudges per day`). The tunings are listed only while `Proactive enabled`
+  is `Yes`; switching it off folds them away. Changes apply immediately — the
+  ticker re-reads them, so enabling/disabling does not need a restart. Invalid
+  values fall back to the defaults and are logged; the values themselves are not
+  written back to `config.toml`, so edit it too if you want them to survive a
+  restart.
 - The nudge is stored as a real think block, not pseudo `think`/`/think`
   markers, so everything that understands thinking applies to it: `Alt+T`
   collapses it, `StoreThinking = false` drops it, and
@@ -172,7 +174,8 @@ them) — the logger does not write to stdout, so in CLI mode watch the file, e.
 - Go time layout used to render the marker (see the `time` package layout
   reference). The default matches the bare bracket format used by proactive
   nudge timestamps. Editable at runtime from the props table
-  (**Ctrl+P** → `Timestamp format`).
+  (**Ctrl+P** → `Timestamp format`, shown only when `TimestampMode` is not
+  `"off"`).
 
 ### Content and Performance Settings
 
@@ -220,7 +223,8 @@ VRAM unloading, troubleshooting). Quick reference:
 - A list of selectable TTS models defined as `[[TTS_PRESETS]]` array-of-tables.
   **When non-empty it replaces the flat `TTS_MODEL` / `TTS_VOICE` /
   `TTS_VOICE_REF` / `TTS_REFERENCE_TEXT` / `TTS_SPEED` / `TTS_FORMAT` keys.**
-  Switch the active one at runtime from the props table (**Ctrl+P** → `TTS model`).
+  Switch the active one at runtime from the props table (**Ctrl+P** → `TTS model`,
+  shown only while `TTS_ENABLED` is on).
   Fields per preset: `Name`, `Model`, `Voice`, `VoiceRef`, `ReferenceText`,
   `Speed`, `Format`.
 - Place the `[[TTS_PRESETS]]` blocks at the **end** of `config.toml`: an
@@ -348,6 +352,8 @@ with `StripThinkingFromAPI = false` means thinking is shown live but kept nowher
 
 #### ReasoningEffort (`"medium"`)
 - OpenRouter reasoning configuration (only applies to OpenRouter chat API). Valid values: `xhigh`, `high`, `medium`, `low`, `minimal`, `none`. Empty or `none` disables reasoning.
+- The props-table row (`Ctrl+P` → `Reasoning effort (OR)`) only appears while an
+  OpenRouter endpoint is the current API.
 
 ## Environment Variables
 

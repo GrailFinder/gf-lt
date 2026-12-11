@@ -1177,8 +1177,10 @@ func initTUI() {
 			propsTable := makePropsTable(defaultLCPProps)
 			page := makeKeyedPage(propsTable,
 				"llama.cpp completion props",
-				"[yellow]up/down[white]: pick a prop | [yellow]Enter[white]: toggle a checkbox / cycle a dropdown / "+
-					"open the list / edit the value | [yellow]x[white]/[yellow]Esc[white]: close (changes apply immediately)",
+				"[yellow]up/down[white]: pick a prop | [yellow]Enter[white]: toggle a checkbox / "+
+					"open the list / edit the value | rows that need another setting (TTS model, "+
+					"proactive timings...) show up when it is on | "+
+					"[yellow]x[white]/[yellow]Esc[white]: close (changes apply immediately)",
 				4)
 			pages.AddPage(propsPage, page, true, true)
 			return nil
