@@ -114,3 +114,58 @@ func TestMakeChatTableDirFilter(t *testing.T) {
 		t.Errorf("expected a notice row, got %q", got)
 	}
 }
+
+// TestChatTableColumnsScrollable guards the F1 table's horizontal reachability.
+//
+// The table has 13 columns, and the chat name, preview and started-in dir used to
+// be unbounded. On real data they measured 19 + 135 + 30 chars and the table
+// asked for 321 columns; tview only scrolls to keep the *selected* column on
+// screen and can never reveal a column wider than the viewport, so the offset
+// stayed at 0 and the action columns (load/rename/.../import json) were
+// unreachable on an ordinary terminal. The caps in chatColMaxWidth keep the table
+// narrow enough that walking right actually draws the last column.
+func TestChatTableColumnsScrollable(t *testing.T) {
+	// Three 43-char user messages is what getChatSummary produces at its widest.
+	long := strings.Repeat("a", 43)
+	msgs := `[{"role":"user","content":"` + long + `"},` +
+		`{"role":"user","content":"` + long + `"},` +
+		`{"role":"user","content":"` + long + `"}]`
+	now := time.Now()
+	chats := map[string]models.Chat{
+		"266_CodingAssistant": {
+			ID: 266, Name: "266_CodingAssistant", Msgs: msgs,
+			Cwd:       "/home/grail/projects/plays/goplays/gf-lt",
+			CreatedAt: now, UpdatedAt: now,
+		},
+	}
+
+	tbl := makeChatTable(chats, "/home/grail/projects/plays/goplays/gf-lt", false, "")
+
+	// The invariant that makes horizontal scrolling work is per-column, not
+	// total: tview can reveal any column that is narrower than the viewport, but
+	// a single column wider than the viewport pins the offset at 0 forever. So
+	// every column must stay comfortably narrow.
+	const maxColumnWidth = 40
+	for c := 0; c < tbl.GetColumnCount(); c++ {
+		cell := tbl.GetCell(1, c)
+		if cell == nil {
+			continue
+		}
+		w := len([]rune(cell.Text))
+		if cell.MaxWidth > 0 && w > cell.MaxWidth {
+			w = cell.MaxWidth
+		}
+		if w > maxColumnWidth {
+			t.Errorf("column %d (%q) is %d chars wide; a column wider than the "+
+				"terminal pins tview's horizontal offset at 0, which hides every "+
+				"column after it", c, tbl.GetCell(0, c).Text, w)
+		}
+	}
+
+	// The specific columns that used to blow the width up must be capped.
+	for _, c := range []int{0, 1, 5} {
+		if cell := tbl.GetCell(1, c); cell != nil && cell.MaxWidth == 0 {
+			t.Errorf("column %d (%s) has no width cap", c, tbl.GetCell(0, c).Text)
+		}
+	}
+}

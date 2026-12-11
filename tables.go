@@ -113,6 +113,42 @@ func chatTableOrder(chatMap map[string]models.Chat, curDir string, dirOnly bool)
 	return chatList
 }
 
+// Width caps for the F1 chat table's unbounded columns.
+//
+// The table has 13 columns and three of them grow without limit: chat name,
+// message preview (up to three 43-char summaries) and the recorded working dir.
+// Measured on real data they were 19 + 135 + 30 chars, and the full table needed
+// 321 columns. tview only scrolls horizontally to keep the *selected* column
+// visible, and a column wider than the viewport can never be made visible - so
+// the offset stayed pinned at 0 and every action column after the preview
+// (load/rename/.../import json) was unreachable below ~190 columns. Capping the
+// three wide ones brings the table to ~196 columns, which scrolls properly at
+// ordinary terminal widths.
+const (
+	chatNameMaxWidth  = 26
+	chatPrevMaxWidth  = 40
+	chatDirMaxWidth   = 24
+	chatActionMaxWide = 20
+)
+
+// chatColMaxWidth returns the width cap for column c of the F1 chat table, or 0
+// for no cap. Counts and timestamps are already short; actions get a generous
+// cap so no single label can push the table past the terminal on its own.
+func chatColMaxWidth(c, dirCol int) int {
+	switch c {
+	case 0:
+		return chatNameMaxWidth
+	case 1:
+		return chatPrevMaxWidth
+	case dirCol:
+		return chatDirMaxWidth
+	}
+	if c > dirCol {
+		return chatActionMaxWide
+	}
+	return 0
+}
+
 // makeChatTable builds the F1 chat table. curDir is the directory gf-lt runs in
 // now; dirOnly hides every chat that was started elsewhere. selectName, when
 // set, puts the cursor back on that chat.
@@ -150,6 +186,7 @@ func makeChatTable(chatMap map[string]models.Chat, curDir string, dirOnly bool, 
 		}
 		chatActTable.SetCell(0, c,
 			tview.NewTableCell(headerText).
+				SetMaxWidth(chatColMaxWidth(c, dirCol)).
 				SetSelectable(false).
 				SetTextColor(color).
 				SetAlign(tview.AlignCenter).
@@ -163,12 +200,14 @@ func makeChatTable(chatMap map[string]models.Chat, curDir string, dirOnly bool, 
 			case 0:
 				chatActTable.SetCell(r+1, c, // +1 to account for header row
 					tview.NewTableCell(chatList[r]).
+						SetMaxWidth(chatNameMaxWidth).
 						SetSelectable(false).
 						SetTextColor(color).
 						SetAlign(tview.AlignCenter))
 			case 1:
 				chatActTable.SetCell(r+1, c,
 					tview.NewTableCell(getChatSummary(chatMap[chatList[r]].Msgs, 3)).
+						SetMaxWidth(chatPrevMaxWidth).
 						SetSelectable(false).
 						SetTextColor(color).
 						SetAlign(tview.AlignCenter))
@@ -207,7 +246,8 @@ func makeChatTable(chatMap map[string]models.Chat, curDir string, dirOnly bool, 
 					cellAttrs = tcell.AttrBold
 				}
 				chatActTable.SetCell(r+1, c, // +1 to account for header row
-					tview.NewTableCell(shortDir(dir, 32)).
+					tview.NewTableCell(shortDir(dir, chatDirMaxWidth)).
+						SetMaxWidth(chatDirMaxWidth).
 						SetSelectable(false).
 						SetTextColor(dirColor).
 						SetAttributes(cellAttrs).
@@ -215,6 +255,7 @@ func makeChatTable(chatMap map[string]models.Chat, curDir string, dirOnly bool, 
 			default:
 				chatActTable.SetCell(r+1, c, // +1 to account for header row
 					tview.NewTableCell(actions[c-dirCol-1]). // Adjusted offset to account for new columns
+											SetMaxWidth(chatActionMaxWide).
 											SetTextColor(color).
 											SetAlign(tview.AlignCenter))
 			}
