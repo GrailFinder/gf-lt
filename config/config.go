@@ -286,6 +286,16 @@ func LoadConfig(fn string) (*Config, error) {
 			config.FilePickerDir = cwd
 		}
 	}
+	// Keep it absolute: "~" expands and relative values (notably "." from the
+	// example config) resolve against the launch directory, so the shell
+	// prompt and the tools' workspace root do not depend on when a path is
+	// interpreted.
+	config.FilePickerDir = resolvePath(config.FilePickerDir, "")
+	if !filepath.IsAbs(config.FilePickerDir) {
+		if abs, err := filepath.Abs(config.FilePickerDir); err == nil {
+			config.FilePickerDir = abs
+		}
+	}
 	config.CurrentAPI = config.ChatAPI
 	// OpenCode Go defaults (https://opencode.ai/docs/go)
 	if config.OpenCodeGoChatAPI == "" {

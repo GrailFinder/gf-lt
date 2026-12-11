@@ -312,7 +312,10 @@ func showBotRoleSelectionPopup() {
 }
 
 func showShellFileCompletionPopup(filter string) {
-	baseDir := cfg.FilePickerDir
+	baseDir := shellDir
+	if baseDir == "" {
+		baseDir = cfg.FilePickerDir
+	}
 	if baseDir == "" {
 		baseDir = "."
 	}

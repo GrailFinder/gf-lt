@@ -105,6 +105,7 @@ var (
 	renameWindow           *tview.InputField
 	roleEditWindow         *tview.InputField
 	shellInput             *tview.InputField
+	shellDir               string // shell mode cwd; starts at the launch dir, not FilePickerDir
 	confirmModal           *tview.Modal
 	currentConfirmResultCh chan<- bool
 	toastTimer             *time.Timer
@@ -205,6 +206,9 @@ var (
 [yellow]x[white]/[yellow]Esc[white]: to exit
 
 === shell mode ===
+	shell commands run in the directory gf-lt was launched from (shown in the prompt),
+	independently of FilePickerDir
+	[yellow]cd <dir>[white]: change the shell's working directory (bare cd or cd ~ goes home)
 	[yellow]@match->Tab[white]: file completion with relative paths (recursive, depth 3, max 50 files)
 
 === status line ===
@@ -452,8 +456,15 @@ func initTUI() {
 		}
 	}
 	pages = tview.NewPages()
+	// The shell is a real local shell: its cwd is where gf-lt was started, not
+	// the configured file-picker/agent root (FilePickerDir).
+	if wd, err := os.Getwd(); err == nil {
+		shellDir = wd
+	} else {
+		shellDir = cfg.FilePickerDir
+	}
 	shellInput = tview.NewInputField().
-		SetLabel(fmt.Sprintf("[%s]$ ", cfg.FilePickerDir)). // dynamic prompt
+		SetLabel(fmt.Sprintf("[%s]$ ", shellDir)). // dynamic prompt
 		SetFieldWidth(0).
 		SetDoneFunc(func(key tcell.Key) {
 			if key == tcell.KeyEnter {

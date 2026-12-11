@@ -955,7 +955,7 @@ func toggleShellMode() {
 	shellMode = !shellMode
 	setShellMode(shellMode)
 	if shellMode {
-		shellInput.SetLabel(fmt.Sprintf("[%s]$ ", cfg.FilePickerDir))
+		shellInput.SetLabel(fmt.Sprintf("[%s]$ ", shellDir))
 	} else {
 		textArea.SetPlaceholder("input is multiline; press <Enter> to start the next line;\npress <Esc> to send the message.")
 	}
@@ -1008,22 +1008,31 @@ func executeCommandAndDisplay(cmdText string) {
 		colorText()
 		return
 	}
-	workingDir := cfg.FilePickerDir
-	// Handle cd command specially to update working directory
-	if strings.HasPrefix(cmdText, "cd ") {
-		newDir := strings.TrimPrefix(cmdText, "cd ")
-		newDir = strings.TrimSpace(newDir)
-		// Handle cd ~ or cdHOME
-		if strings.HasPrefix(newDir, "~") {
-			home := os.Getenv("HOME")
-			newDir = strings.Replace(newDir, "~", home, 1)
+	workingDir := shellDir
+	if workingDir == "" {
+		workingDir = cfg.FilePickerDir
+	}
+	// Handle cd specially: the shell tracks its own cwd, which starts at the
+	// directory gf-lt was launched from and is independent of FilePickerDir
+	// (the file picker / agent workspace root).
+	if cmdText == "cd" || strings.HasPrefix(cmdText, "cd ") {
+		newDir := strings.TrimSpace(strings.TrimPrefix(cmdText, "cd"))
+		if newDir == "" || newDir == "~" {
+			newDir = os.Getenv("HOME")
+		} else if strings.HasPrefix(newDir, "~/") {
+			newDir = filepath.Join(os.Getenv("HOME"), newDir[2:])
 		}
+		// Resolve relative paths against the shell's cwd, like a real shell.
+		if !filepath.IsAbs(newDir) {
+			newDir = filepath.Join(workingDir, newDir)
+		}
+		newDir = filepath.Clean(newDir)
 		// Check if directory exists
-		if _, err := os.Stat(newDir); err == nil {
+		if info, err := os.Stat(newDir); err == nil && info.IsDir() {
+			shellDir = newDir
 			workingDir = newDir
-			cfg.FilePickerDir = workingDir
 			// Update shell input label with new directory
-			shellInput.SetLabel(fmt.Sprintf("[%s]$ ", cfg.FilePickerDir))
+			shellInput.SetLabel(fmt.Sprintf("[%s]$ ", shellDir))
 			outputContent := workingDir
 			// Add the command being executed to the chat
 			fmt.Fprintf(textView, "\n[-:-:b](%d) <%s>: [-:-:-]\n$ %s\n",
