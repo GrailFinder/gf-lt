@@ -11,6 +11,27 @@ This document explains how to set up and configure the application using the `co
 
 2. Edit the `config.toml` file to match your requirements.
 
+### Where the config file is read from
+
+gf-lt resolves the config file in this order:
+
+1. `-config <path>` command-line flag;
+2. `GF_LT_CONFIG` environment variable;
+3. `$XDG_CONFIG_HOME/gf-lt/config.toml`, falling back to
+   `~/.config/gf-lt/config.toml`.
+
+The current directory is never searched. The installed binary therefore always
+uses your home config, even when you start it inside a source checkout. For dev
+runs, either use `make run` (which passes `-config ./config.toml`) or set the
+environment variable:
+
+```bash
+GF_LT_CONFIG=./config.toml ./gf-lt
+```
+
+When no file is found at the resolved path, gf-lt exits with the path it tried
+and does not fall back to another location.
+
 ## Configuration Options
 
 ### API Settings

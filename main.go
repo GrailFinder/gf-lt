@@ -60,6 +60,7 @@ var (
 
 func main() {
 	// parse flags
+	flag.StringVar(&configPath, "config", configPath, "path to config.toml (default: $GF_LT_CONFIG, else $XDG_CONFIG_HOME/gf-lt/config.toml or ~/.config/gf-lt/config.toml)")
 	flag.BoolVar(&cfg.CLIMode, "cli", false, "Run in CLI mode without TUI")
 	flag.BoolVar(&cfg.DaemonMode, "daemon", false, "CLI: keep running after stdin closes (for autostart/daemons)")
 	flag.BoolVar(&cfg.ToolUse, "tools", true, "run with tools")

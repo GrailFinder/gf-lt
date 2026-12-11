@@ -53,6 +53,11 @@ cp config.example.toml config.toml
 set values as you need them to be;
 [description of config variables](docs/config.md)
 
+the config file is resolved from `-config <path>`, then `$GF_LT_CONFIG`, then
+`$XDG_CONFIG_HOME/gf-lt/config.toml` (or `~/.config/gf-lt/config.toml`). the
+current directory is not searched, so the installed binary always uses your
+home config; `make run` passes the checkout's `config.toml` automatically.
+
 #### setting up STT/TTS services
 STT and TTS are separate HTTP servers, configured in `config.toml`; gf-lt is just an
 HTTP client for them. See **[docs/audio.md](docs/audio.md)** for the full layout.

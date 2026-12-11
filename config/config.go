@@ -8,30 +8,62 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// EnvConfigPath is the environment variable that overrides the config path.
+const EnvConfigPath = "GF_LT_CONFIG"
+
 // (c *Config).ResolvePath expands ~ and resolves relative paths against the
 // directory of the loaded config file.
 func (c *Config) ResolvePath(p string) string {
 	return resolvePath(p, c.ConfigDir)
 }
 
-// ResolveConfigPath searches for config.toml in CWD, then ~/.config/gf-lt/.
-// Returns empty string if not found.
-func ResolveConfigPath() string {
-	if _, err := os.Stat("config.toml"); err == nil {
-		abs, err := filepath.Abs("config.toml")
-		if err == nil {
-			return abs
+// ConfigPathFromArgs extracts the -config value without using the flag
+// package: config.toml is loaded in init(), before flag.Parse() runs. It
+// understands "-config p", "--config p", "-config=p" and "--config=p".
+func ConfigPathFromArgs(args []string) string {
+	found := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-config" || a == "--config":
+			if i+1 < len(args) {
+				found = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "-config="):
+			found = strings.TrimPrefix(a, "-config=")
+		case strings.HasPrefix(a, "--config="):
+			found = strings.TrimPrefix(a, "--config=")
 		}
-		return "config.toml"
+	}
+	return found
+}
+
+// ResolveConfigPath returns the config file to load, in priority order:
+//
+//  1. -config <path> (args, without the program name)
+//  2. $GF_LT_CONFIG
+//  3. $XDG_CONFIG_HOME/gf-lt/config.toml
+//  4. ~/.config/gf-lt/config.toml
+//
+// The current directory is deliberately never searched: running the installed
+// binary inside a source checkout must not pick up that checkout's config.
+// Use -config or GF_LT_CONFIG for dev runs (the Makefile does this).
+func ResolveConfigPath(args []string) string {
+	if p := ConfigPathFromArgs(args); p != "" {
+		return resolvePath(p, "")
+	}
+	if p := os.Getenv(EnvConfigPath); p != "" {
+		return resolvePath(p, "")
+	}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "gf-lt", "config.toml")
 	}
 	home, err := os.UserHomeDir()
-	if err == nil {
-		path := filepath.Join(home, ".config", "gf-lt", "config.toml")
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
+	if err != nil {
+		return ""
 	}
-	return ""
+	return filepath.Join(home, ".config", "gf-lt", "config.toml")
 }
 
 // resolvePath expands ~, resolves relative paths against configDir, passes through absolutes.

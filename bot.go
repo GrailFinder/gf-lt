@@ -34,6 +34,7 @@ import (
 
 var (
 	httpClient     = &http.Client{}
+	configPath     string // resolved in init(), reused as -config flag default
 	cfg            *config.Config
 	logger         *slog.Logger
 	logLevel       = new(slog.LevelVar)
@@ -2691,16 +2692,17 @@ func summarizeAndStartNewChat() {
 func init() {
 	// ctx, cancel := context.WithCancel(context.Background())
 	var err error
-	cfgPath := config.ResolveConfigPath()
+	cfgPath := config.ResolveConfigPath(os.Args[1:])
 	if cfgPath == "" {
-		fmt.Println("config.toml not found (checked: ./config.toml and ~/.config/gf-lt/config.toml)")
+		fmt.Println("config not found: pass -config <path> or set " + config.EnvConfigPath + "=<path>")
 		cancel()
 		os.Exit(1)
 		return
 	}
+	configPath = cfgPath
 	cfg, err = config.LoadConfig(cfgPath)
 	if err != nil {
-		fmt.Println("failed to load config:", err)
+		fmt.Printf("failed to load config %s: %v\n", cfgPath, err)
 		cancel()
 		os.Exit(1)
 		return

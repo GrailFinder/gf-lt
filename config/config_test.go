@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestTTSVoiceFallsBackToFlatKeysWithoutPresets(t *testing.T) {
 	c := &Config{
@@ -65,5 +68,53 @@ func TestTTSPresetByName(t *testing.T) {
 	}
 	if p := c.TTSPresetByName("missing"); p != nil {
 		t.Errorf("TTSPresetByName(missing) = %+v, want nil", p)
+	}
+}
+
+func TestConfigPathFromArgs(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-config", "/a.toml"}, "/a.toml"},
+		{[]string{"--config", "/b.toml"}, "/b.toml"},
+		{[]string{"-config=/c.toml"}, "/c.toml"},
+		{[]string{"--config=/d.toml"}, "/d.toml"},
+		{[]string{"-model", "x"}, ""},
+		{[]string{"-config"}, ""},
+		{[]string{"-config", "/a.toml", "-config", "/b.toml"}, "/b.toml"},
+	}
+	for _, tt := range tests {
+		if got := ConfigPathFromArgs(tt.args); got != tt.want {
+			t.Errorf("ConfigPathFromArgs(%q) = %q, want %q", tt.args, got, tt.want)
+		}
+	}
+}
+
+func TestResolveConfigPathPrecedence(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(home, "xdg")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv(EnvConfigPath, "/env/config.toml")
+
+	if got, want := ResolveConfigPath([]string{"-config", "/flag/config.toml"}), "/flag/config.toml"; got != want {
+		t.Errorf("flag should win: got %q, want %q", got, want)
+	}
+	if got, want := ResolveConfigPath([]string{"-config", "~/dev.toml"}), filepath.Join(home, "dev.toml"); got != want {
+		t.Errorf("flag should expand ~: got %q, want %q", got, want)
+	}
+	if got, want := ResolveConfigPath(nil), "/env/config.toml"; got != want {
+		t.Errorf("env should win over home: got %q, want %q", got, want)
+	}
+
+	t.Setenv(EnvConfigPath, "")
+	if got, want := ResolveConfigPath(nil), filepath.Join(xdg, "gf-lt", "config.toml"); got != want {
+		t.Errorf("XDG fallback: got %q, want %q", got, want)
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if got, want := ResolveConfigPath(nil), filepath.Join(home, ".config", "gf-lt", "config.toml"); got != want {
+		t.Errorf("HOME fallback: got %q, want %q", got, want)
 	}
 }

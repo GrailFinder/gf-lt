@@ -1,4 +1,4 @@
-.PHONY: setconfig run mission-test build build-noextra build-debug debug install install-data uninstall lint lintall install-linters installdelve checkdelve fetch-onnx install-onnx-deps start-asr stop-asr start-tts stop-tts audio-start audio-stop audio-restart audio-status tts-models tts-loaded tts-unload
+.PHONY: setconfig test run mission-test build build-noextra build-debug debug install install-data uninstall lint lintall install-linters installdelve checkdelve fetch-onnx install-onnx-deps start-asr stop-asr start-tts stop-tts audio-start audio-stop audio-restart audio-status tts-models tts-loaded tts-unload
 
 # --- Local audio backends (ASR + TTS) -------------------------------------- #
 # crispasr serves an OpenAI-compatible /v1/audio/transcriptions (gf-lt STT_URL).
@@ -20,7 +20,7 @@ TTSPort        ?= 8081
 RunDir ?= .run
 
 run: setconfig
-	go build -tags extra -o gf-lt && ./gf-lt
+	go build -tags extra -o gf-lt && ./gf-lt -config $(CURDIR)/config.toml
 
 mission-test: setconfig
 	@set -e; \
@@ -36,7 +36,7 @@ mission-test: setconfig
 	python3 -c "import json; i=json.load(open('$$ISSUES/open/1.json')); i['project_path']='$$REPO'; json.dump(i, open('$$ISSUES/open/1.json','w'))"; \
 	go build -tags extra -o gf-lt && \
 	GF_LT_MODEL="unsloth-gemma-4-31b-novision" \
-	./gf-lt --mission --issue-id 1 \
+	./gf-lt -config $(CURDIR)/config.toml --mission --issue-id 1 \
 		--pm-interval 20 \
 		--api http://localhost:8080/v1/chat/completions \
 		--issues-dir $$ISSUES; \
@@ -47,6 +47,9 @@ mission-test: setconfig
 build:
 	go build -tags extra -o gf-lt
 
+test: setconfig
+	GF_LT_CONFIG=$(CURDIR)/config.toml go test ./...
+
 build-noextra:
 	go build -tags '!extra' -o gf-lt
 
@@ -54,7 +57,7 @@ build-debug:
 	go build -gcflags="all=-N -l" -tags extra -o gf-lt
 
 debug: build-debug
-	dlv exec --headless --accept-multiclient --listen=:2345 ./gf-lt
+	dlv exec --headless --accept-multiclient --listen=:2345 ./gf-lt -- -config $(CURDIR)/config.toml
 
 BINDIR ?= $(HOME)/.local/bin
 CONFIGDIR ?= $(HOME)/.config/gf-lt
@@ -98,7 +101,7 @@ uninstall:
 	fi
 
 noextra-run: setconfig
-	go build -tags '!extra' -o gf-lt && ./gf-lt
+	go build -tags '!extra' -o gf-lt && ./gf-lt -config $(CURDIR)/config.toml
 
 setconfig:
 	find config.toml &>/dev/null || cp config.example.toml config.toml
