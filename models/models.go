@@ -631,18 +631,41 @@ type LlamaCPPResp struct {
 	Stop    bool   `json:"stop"`
 }
 
+// ModelStatus holds a model's status. llama.cpp server reports it as an object
+// ({"value": "loaded", "args": [...]}), while other providers (e.g. OpenCode
+// Go) may report a plain string like "beta".
+type ModelStatus struct {
+	Value string   `json:"value"`
+	Args  []string `json:"args"`
+}
+
+// UnmarshalJSON accepts either the object shape or a plain string.
+func (s *ModelStatus) UnmarshalJSON(b []byte) error {
+	var obj struct {
+		Value string   `json:"value"`
+		Args  []string `json:"args"`
+	}
+	if err := json.Unmarshal(b, &obj); err == nil {
+		*s = ModelStatus(obj)
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(b, &str); err != nil {
+		return err
+	}
+	*s = ModelStatus{Value: str}
+	return nil
+}
+
 type LCPModels struct {
 	Data []struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		OwnedBy string `json:"owned_by"`
-		Created int    `json:"created"`
-		InCache bool   `json:"in_cache"`
-		Path    string `json:"path"`
-		Status  struct {
-			Value string   `json:"value"`
-			Args  []string `json:"args"`
-		} `json:"status"`
+		ID      string      `json:"id"`
+		Object  string      `json:"object"`
+		OwnedBy string      `json:"owned_by"`
+		Created int         `json:"created"`
+		InCache bool        `json:"in_cache"`
+		Path    string      `json:"path"`
+		Status  ModelStatus `json:"status"`
 	} `json:"data"`
 	Object string `json:"object"`
 }
