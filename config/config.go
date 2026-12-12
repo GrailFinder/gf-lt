@@ -300,6 +300,14 @@ func LoadConfig(fn string) (*Config, error) {
 		config.ConfigDir = filepath.Dir(absFn)
 	}
 
+	// SysDir holds the installed cards, so it defaults to the config directory
+	// rather than to the launch directory: `make install-data` puts the bundled
+	// cards in <configdir>/sysprompts next to config.toml. Without the default,
+	// a config.toml that omits SysDir looked for cards relative to wherever
+	// gf-lt happened to be started.
+	if config.SysDir == "" {
+		config.SysDir = "sysprompts"
+	}
 	// Resolve relative paths against config directory
 	config.SysDir = resolvePath(config.SysDir, config.ConfigDir)
 	config.DBPATH = resolvePath(config.DBPATH, config.ConfigDir)

@@ -174,6 +174,11 @@ them) — the logger does not write to stdout, so in CLI mode watch the file, e.
 
 #### SysDir (`"sysprompts"`)
 - Directory containing system prompt templates (character cards). Cards may be PNG files with embedded metadata or plain JSON card files. New cards can also be created from the TUI: `Ctrl+S` -> `+ create new card` (see [the RP tutorial](tutorial_rp.md#creating-a-card-inside-gf-lt)).
+- Relative values resolve against the `config.toml` directory, and an omitted
+  key defaults to `sysprompts` there too — so the installed cards are found
+  whatever directory `gf-lt` is started from. The `"filepath"` recorded inside
+  a card is not used to locate it: a loaded card always points at the file in
+  `SysDir` it was read from.
 
 ### Message Timestamps
 

@@ -57,7 +57,9 @@ func createCardFile(role, sysPrompt, firstMsg string) (*models.CharCard, error) 
 		SysPrompt:  sysPrompt,
 		FirstMsg:   firstMsg,
 		Characters: []string{role, cfg.UserRole},
-		FilePath:   fpath,
+		// Portable form ("sysprompts/foo.json"), like the bundled cards; the
+		// ID is computed from the base name either way.
+		FilePath: storedCardPath(fpath),
 	}
 	if err := pngmeta.WriteCardJson(stored, fpath); err != nil {
 		return nil, err

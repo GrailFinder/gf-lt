@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -100,6 +101,20 @@ func ReadCard(fname, uname string) (*models.CharCard, error) {
 	return charSpec.Simplify(uname, fname), nil
 }
 
+// ReadCardJson loads a plain JSON card file.
+//
+// The "filepath" recorded inside the card is treated as a legacy hint only: it
+// is frequently relative to the directory the card was written in (e.g.
+// "sysprompts/foo.json"), or names a stale copy, so anything that touches the
+// card afterwards - rewriting it, showing its image, reloading it - must use
+// the path the card was actually read from. Resolving the recorded path
+// instead against the process CWD is what made cards loaded from SysDir fail
+// with "no such file or directory" when gf-lt ran outside the card's old
+// origin directory (or silently hit a different copy of the same card).
+//
+// The ID, however, is still derived from the recorded path when there is one,
+// because stored chats reference cards by ID: keeping the derivation stable
+// keeps existing chats attached to their card.
 func ReadCardJson(fname, uname string) (*models.CharCard, error) {
 	data, err := os.ReadFile(fname)
 	if err != nil {
@@ -109,15 +124,31 @@ func ReadCardJson(fname, uname string) (*models.CharCard, error) {
 	if err := json.Unmarshal(data, &card); err != nil {
 		return nil, err
 	}
-	if card.FilePath == "" {
-		card.FilePath = fname
-	}
 	if card.ID == "" {
-		card.ID = models.ComputeCardID(card.Role, card.FilePath)
+		pathForID := card.FilePath
+		if pathForID == "" {
+			pathForID = fname
+		}
+		card.ID = models.ComputeCardID(card.Role, pathForID)
 	}
+	if abs, err := filepath.Abs(fname); err == nil {
+		fname = abs
+	}
+	card.FilePath = fname
 	card.FirstMsg = strings.ReplaceAll(strings.ReplaceAll(card.FirstMsg, "{{char}}", card.Role), "{{user}}", uname)
 	card.SysPrompt = strings.ReplaceAll(strings.ReplaceAll(card.SysPrompt, "{{char}}", card.Role), "{{user}}", uname)
 	return &card, nil
+}
+
+// ReadCardFile loads a card from fname, choosing the reader by extension: PNG
+// cards carry the spec in a tEXt chunk, JSON cards are plain files. Callers
+// holding a card path should use this instead of trying one format first and
+// falling back to the other, which logs a bogus error for every JSON card.
+func ReadCardFile(fname, uname string) (*models.CharCard, error) {
+	if strings.EqualFold(filepath.Ext(fname), ".json") {
+		return ReadCardJson(fname, uname)
+	}
+	return ReadCard(fname, uname)
 }
 
 func ReadDirCards(dirname, uname string, log *slog.Logger) ([]*models.CharCard, error) {

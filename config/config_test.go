@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -116,5 +117,36 @@ func TestResolveConfigPathPrecedence(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	if got, want := ResolveConfigPath(nil), filepath.Join(home, ".config", "gf-lt", "config.toml"); got != want {
 		t.Errorf("HOME fallback: got %q, want %q", got, want)
+	}
+}
+
+// TestLoadConfigSysDirDefaultsToConfigDir: cards live next to config.toml
+// (make install-data puts them in <configdir>/sysprompts), so an omitted SysDir
+// must resolve there rather than against the launch directory.
+func TestLoadConfigSysDirDefaultsToConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	fn := filepath.Join(dir, "config.toml")
+	// Minimal config: only the required ChatAPI key, no SysDir.
+	if err := os.WriteFile(fn, []byte("ChatAPI = \"http://localhost:8080/v1/chat/completions\"\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := LoadConfig(fn)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if want := filepath.Join(dir, "sysprompts"); cfg.SysDir != want {
+		t.Errorf("SysDir = %q, want %q", cfg.SysDir, want)
+	}
+
+	// An explicit relative SysDir still resolves against the config dir.
+	if err := os.WriteFile(fn, []byte("ChatAPI = \"http://localhost:8080/v1/chat/completions\"\nSysDir = \"cards\"\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err = LoadConfig(fn)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if want := filepath.Join(dir, "cards"); cfg.SysDir != want {
+		t.Errorf("SysDir = %q, want %q", cfg.SysDir, want)
 	}
 }

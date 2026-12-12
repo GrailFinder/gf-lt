@@ -1,12 +1,18 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"gf-lt/config"
 	"gf-lt/models"
+	"gf-lt/pngmeta"
 
 	"github.com/rivo/tview"
 )
@@ -168,4 +174,169 @@ func TestChatTableColumnsScrollable(t *testing.T) {
 			t.Errorf("column %d (%s) has no width cap", c, tbl.GetCell(0, c).Text)
 		}
 	}
+}
+
+// TestStoredCardPathKeepsCardsPortable: a card rewritten by "update card" must
+// not record an absolute path from this machine, but the "sysprompts/foo.json"
+// shape it was written with. Paths outside SysDir are left alone.
+func TestStoredCardPathKeepsCardsPortable(t *testing.T) {
+	oldCfg := cfg
+	t.Cleanup(func() { cfg = oldCfg })
+	cfg = &config.Config{SysDir: "/home/someone/.config/gf-lt/sysprompts"}
+
+	got := storedCardPath("/home/someone/.config/gf-lt/sysprompts/coding_assistant.json")
+	if want := "sysprompts/coding_assistant.json"; got != want {
+		t.Errorf("storedCardPath = %q, want %q", got, want)
+	}
+
+	outside := "/tmp/loose-card.json"
+	if got := storedCardPath(outside); got != outside {
+		t.Errorf("card outside SysDir: storedCardPath = %q, want %q", got, outside)
+	}
+}
+
+// TestWriteCardFileJSONKeepsRecordedPathPortable covers the round trip: the file
+// on disk keeps a relative "filepath", while the in-memory card keeps pointing
+// at the real file, so the next reload and rewrite still work from anywhere.
+func TestWriteCardFileJSONKeepsRecordedPathPortable(t *testing.T) {
+	oldCfg := cfg
+	t.Cleanup(func() { cfg = oldCfg })
+	sysDir := t.TempDir()
+	cfg = &config.Config{SysDir: sysDir, UserRole: "user"}
+
+	fpath := filepath.Join(sysDir, "portable.json")
+	cc := &models.CharCard{
+		ID:        models.ComputeCardID("Portable", "sysprompts/portable.json"),
+		Role:      "Portable",
+		SysPrompt: "You are Portable.",
+		FirstMsg:  "Hi user!",
+		FilePath:  fpath,
+	}
+	if err := writeCardFile(cc, "user"); err != nil {
+		t.Fatalf("writeCardFile: %v", err)
+	}
+
+	raw, err := os.ReadFile(fpath)
+	if err != nil {
+		t.Fatalf("read card: %v", err)
+	}
+	if strings.Contains(string(raw), sysDir) {
+		t.Errorf("card file records the absolute SysDir path:\n%s", raw)
+	}
+	if !strings.Contains(string(raw), filepath.Base(sysDir)+"/portable.json") &&
+		!strings.Contains(string(raw), "portable.json") {
+		t.Errorf("card file lost its filepath, got:\n%s", raw)
+	}
+
+	// The in-memory card is untouched: it still names the real file.
+	if cc.FilePath != fpath {
+		t.Errorf("in-memory FilePath = %q, want %q", cc.FilePath, fpath)
+	}
+
+	// And it reloads with the same ID, so chats stay attached.
+	back, err := pngmeta.ReadCardJson(fpath, "user")
+	if err != nil {
+		t.Fatalf("ReadCardJson: %v", err)
+	}
+	if back.ID != cc.ID {
+		t.Errorf("ID after reload = %q, want %q", back.ID, cc.ID)
+	}
+	if back.FilePath != fpath {
+		t.Errorf("FilePath after reload = %q, want %q", back.FilePath, fpath)
+	}
+}
+
+// TestCardReloadWorksOutsideSysDirParent is the reported failure: gf-lt started
+// in a directory that has no sysprompts/, while the cards come from SysDir. The
+// card recorded "sysprompts/foo.json", so reloading it resolved that relative
+// path against the launch directory and failed with "no such file or
+// directory" (or, started inside the checkout, silently reloaded a different
+// copy of the card). Both go through the same "new_chat_from_card" path here.
+func TestCardReloadWorksOutsideSysDirParent(t *testing.T) {
+	oldCfg, oldWD := cfg, ""
+	if wd, err := os.Getwd(); err == nil {
+		oldWD = wd
+	}
+	t.Cleanup(func() {
+		cfg = oldCfg
+		if oldWD != "" {
+			_ = os.Chdir(oldWD)
+		}
+	})
+
+	root := t.TempDir()
+	sysDir := filepath.Join(root, "cfg", "sysprompts")
+	if err := os.MkdirAll(sysDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	elsewhere := filepath.Join(root, "elsewhere")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// A card written the way the bundled ones are: relative recorded filepath.
+	fpath := writeCard(t, sysDir, "test_agent.json", "sysprompts/test_agent.json")
+
+	cfg = &config.Config{SysDir: sysDir, UserRole: "user"}
+	if err := os.Chdir(elsewhere); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	cards, err := pngmeta.ReadDirCards(sysDir, "user", discardLogger())
+	if err != nil {
+		t.Fatalf("ReadDirCards: %v", err)
+	}
+	if len(cards) != 1 {
+		t.Fatalf("got %d cards, want 1", len(cards))
+	}
+	cc := cards[0]
+
+	// This is what "new_chat_from_card" does with the card it found.
+	reloaded, err := pngmeta.ReadCardFile(cc.FilePath, "user")
+	if err != nil {
+		t.Fatalf("reload from %q (cwd %q) failed: %v", cc.FilePath, elsewhere, err)
+	}
+	if reloaded.Role != "TestAgent" {
+		t.Errorf("Role = %q, want TestAgent", reloaded.Role)
+	}
+
+	// And what "update card" does: rewrite the card in place.
+	reloaded.SysPrompt = "You are TestAgent helping user."
+	if err := writeCardFile(reloaded, "user"); err != nil {
+		t.Fatalf("writeCardFile from cwd %q: %v", elsewhere, err)
+	}
+	if _, err := os.Stat(fpath); err != nil {
+		t.Errorf("card file gone after rewrite: %v", err)
+	}
+	again, err := pngmeta.ReadCardJson(fpath, "user")
+	if err != nil {
+		t.Fatalf("ReadCardJson after rewrite: %v", err)
+	}
+	if again.ID != cc.ID {
+		t.Errorf("ID changed across rewrite: %q -> %q", cc.ID, again.ID)
+	}
+}
+
+// writeCard writes a JSON card into dir, recording recordedPath as its filepath.
+func writeCard(t *testing.T, dir, name, recordedPath string) string {
+	t.Helper()
+	card := models.CharCard{
+		Role:       "TestAgent",
+		SysPrompt:  "You are {{char}} helping {{user}}.",
+		FirstMsg:   "Hi {{user}}!",
+		FilePath:   recordedPath,
+		Characters: []string{"TestAgent", "user"},
+	}
+	data, err := json.MarshalIndent(card, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	fpath := filepath.Join(dir, name)
+	if err := os.WriteFile(fpath, data, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	return fpath
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }

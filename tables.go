@@ -8,6 +8,7 @@ import (
 	"image"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -57,6 +58,22 @@ func getMsgCount(msgsJSON string) string {
 	return strconv.Itoa(len(msgs))
 }
 
+// storedCardPath renders a card path the way it is written into a card file: a
+// path under SysDir, relative to SysDir's parent, so the file keeps the
+// portable "sysprompts/foo.json" shape instead of recording one user's home
+// directory. Only the base name feeds the card ID (models.ComputeCardID), so
+// the exact shape of this value does not re-key existing chats.
+func storedCardPath(fpath string) string {
+	if fpath == "" || cfg == nil || cfg.SysDir == "" {
+		return fpath
+	}
+	rel, err := filepath.Rel(cfg.SysDir, fpath)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return fpath
+	}
+	return path.Join(path.Base(cfg.SysDir), rel)
+}
+
 // writeCardFile saves cc back to its source file. PNG cards get the spec embedded
 // in the image; JSON cards are rewritten as JSON (a PNG rewrite fails on them).
 func writeCardFile(cc *models.CharCard, userName string) error {
@@ -65,6 +82,7 @@ func writeCardFile(cc *models.CharCard, userName string) error {
 		// Keep placeholders in the file, like cards created via the new-card form.
 		stored.SysPrompt = strings.ReplaceAll(stored.SysPrompt, stored.Role, "{{char}}")
 		stored.SysPrompt = strings.ReplaceAll(stored.SysPrompt, userName, "{{user}}")
+		stored.FilePath = storedCardPath(cc.FilePath)
 		return pngmeta.WriteCardJson(&stored, cc.FilePath)
 	}
 	return pngmeta.WriteToPng(cc.ToSpec(userName), cc.FilePath, cc.FilePath)
@@ -398,15 +416,11 @@ func makeChatTable(chatMap map[string]models.Chat, curDir string, dirOnly bool, 
 				showToast("error", "no such card: "+ch.Agent)
 				return
 			}
-			newCard, err := pngmeta.ReadCard(cc.FilePath, cfg.UserRole)
+			newCard, err := pngmeta.ReadCardFile(cc.FilePath, cfg.UserRole)
 			if err != nil {
 				logger.Error("failed to reload charcard", "path", cc.FilePath, "error", err)
-				newCard, err = pngmeta.ReadCardJson(cc.FilePath, cfg.UserRole)
-				if err != nil {
-					logger.Error("failed to reload charcard", "path", cc.FilePath, "error", err)
-					showToast("error", "failed to reload card: "+cc.FilePath)
-					return
-				}
+				showToast("error", "failed to reload card: "+cc.FilePath)
+				return
 			}
 			if newCard.ID == "" {
 				newCard.ID = models.ComputeCardID(newCard.Role, newCard.FilePath)

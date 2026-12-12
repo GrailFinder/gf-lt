@@ -564,12 +564,15 @@ func runMissionMode() {
 		cfg.AssistantRole = card.Role
 		fmt.Printf("Loaded agent card: %s\n", card.Role)
 	} else {
-		// Use default auto-solver card
-		defaultCardPath := "sysprompts/auto-solver-default.json"
+		// Use the default auto-solver card from SysDir: unlike CWD, SysDir is
+		// where the installed cards live, so mission mode works from anywhere.
+		defaultCardPath := path.Join(cfg.SysDir, "auto-solver-default.json")
 		if card, err := pngmeta.ReadCardJson(defaultCardPath, cfg.UserRole); err == nil {
 			agentSysprompt = card.SysPrompt
 			cfg.AssistantRole = card.Role
 			fmt.Printf("Using default agent card: %s\n", card.Role)
+		} else {
+			fmt.Fprintf(os.Stderr, "No agent card: pass --agent-card <path> (looked for %s: %v)\n", defaultCardPath, err)
 		}
 	}
 	if !cfg.MissionQuiet {

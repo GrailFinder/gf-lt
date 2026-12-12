@@ -192,3 +192,94 @@ func readTextChunk(t *testing.T, r io.ReadSeeker) *models.CharCardSpec {
 	}
 	return &result
 }
+
+// writeJSONCard writes a card file whose recorded "filepath" is the relative
+// path a card created in the checkout carries ("sysprompts/foo.json").
+func writeJSONCard(t *testing.T, dir, name string, recorded string) string {
+	t.Helper()
+	card := models.CharCard{
+		Role:       "Test Char",
+		SysPrompt:  "You are {{char}} talking to {{user}}.",
+		FirstMsg:   "Hi {{user}}!",
+		FilePath:   recorded,
+		Characters: []string{"Test Char", "user"},
+	}
+	data, err := json.MarshalIndent(card, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal card: %v", err)
+	}
+	fpath := filepath.Join(dir, name)
+	if err := os.WriteFile(fpath, data, 0o644); err != nil {
+		t.Fatalf("write card: %v", err)
+	}
+	return fpath
+}
+
+// TestReadCardJsonUsesReadPathNotRecorded covers the card_path landmine: a card
+// loaded from SysDir must point at the file it was actually read from, not at
+// the relative "filepath" stored inside it, which resolves against the process
+// CWD and breaks rewrite/reload/image once gf-lt runs from another directory.
+func TestReadCardJsonUsesReadPathNotRecorded(t *testing.T) {
+	dir := t.TempDir()
+	fpath := writeJSONCard(t, dir, "foo.json", "sysprompts/foo.json")
+
+	got, err := ReadCardJson(fpath, "user")
+	if err != nil {
+		t.Fatalf("ReadCardJson: %v", err)
+	}
+	if got.FilePath != fpath {
+		t.Errorf("FilePath = %q, want the path read from (%q)", got.FilePath, fpath)
+	}
+	if !filepath.IsAbs(got.FilePath) {
+		t.Errorf("FilePath = %q, want absolute", got.FilePath)
+	}
+	// Placeholders are still substituted in the in-memory prompt.
+	if got.SysPrompt != "You are Test Char talking to user." {
+		t.Errorf("SysPrompt = %q", got.SysPrompt)
+	}
+}
+
+// TestReadCardJsonKeepsIDStable covers the other half of the same trade-off:
+// chats reference cards by ID, and IDs were derived from the recorded path, so
+// the derivation must not change when FilePath is corrected.
+func TestReadCardJsonKeepsIDStable(t *testing.T) {
+	dir := t.TempDir()
+	fpath := writeJSONCard(t, dir, "foo.json", "sysprompts/foo.json")
+
+	got, err := ReadCardJson(fpath, "user")
+	if err != nil {
+		t.Fatalf("ReadCardJson: %v", err)
+	}
+	want := models.ComputeCardID("Test Char", "sysprompts/foo.json")
+	if got.ID != want {
+		t.Errorf("ID = %q, want %q (computed from the recorded path)", got.ID, want)
+	}
+	// A card without a recorded path falls back to the file it came from.
+	other := writeJSONCard(t, dir, "bar.json", "")
+	got2, err := ReadCardJson(other, "user")
+	if err != nil {
+		t.Fatalf("ReadCardJson: %v", err)
+	}
+	if want := models.ComputeCardID("Test Char", other); got2.ID != want {
+		t.Errorf("ID = %q, want %q (computed from the read path)", got2.ID, want)
+	}
+}
+
+// TestReadCardFilePicksReaderByExtension: a JSON card must not be handed to the
+// PNG reader first (that logged "not png" for every JSON card on reload).
+func TestReadCardFilePicksReaderByExtension(t *testing.T) {
+	dir := t.TempDir()
+	fpath := writeJSONCard(t, dir, "foo.json", "sysprompts/foo.json")
+	got, err := ReadCardFile(fpath, "user")
+	if err != nil {
+		t.Fatalf("ReadCardFile(json): %v", err)
+	}
+	if got.Role != "Test Char" {
+		t.Errorf("Role = %q", got.Role)
+	}
+	// Upper-case extension too.
+	upper := writeJSONCard(t, dir, "bar.JSON", "")
+	if _, err := ReadCardFile(upper, "user"); err != nil {
+		t.Errorf("ReadCardFile(.JSON): %v", err)
+	}
+}
