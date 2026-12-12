@@ -150,7 +150,13 @@ func stopTTSIfNotForUser(msg *models.RoleMsg) {
 }
 
 func colorText() {
-	text := textView.GetText(false)
+	textView.SetText(styleChatText(textView.GetText(false)))
+}
+
+// styleChatText applies the chat transcript's inline markup to already-rendered
+// text: code and thinking blocks, quotes, emphasis, backticks, LaTeX and
+// Markdown tables.
+func styleChatText(text string) string {
 	quoteReplacer := strings.NewReplacer(
 		`”`, `"`,
 		`“`, `"`,
@@ -181,11 +187,17 @@ func colorText() {
 		// Style the code block and store it
 		styled := fmt.Sprintf("[red::i]%s[-:-:-]", match)
 		thinkBlocks = append(thinkBlocks, styled)
-		// Generate a unique placeholder (e.g., "__CODE_BLOCK_0__")
+		// Generate a unique placeholder (e.g., "__THINK_BLOCK_0__")
 		id := fmt.Sprintf(placeholderThink, counterThink)
 		counterThink++
 		return id
 	})
+	// Headings before the inline passes: they own their whole line, so the
+	// hashes go first rather than tripping the emphasis/quote regexes. Running
+	// after the extraction above keeps the inside of code and thinking blocks
+	// untouched. Lines already carrying a style tag (this function's own
+	// output) are skipped inside, which makes the pass idempotent.
+	text = renderMarkdownHeaders(text)
 	// Step 2: Apply other regex styles to the non-code parts
 	text = models.QuotesRE.ReplaceAllString(text, `[orange::-]$1[-:-:-]`)
 	text = models.StarRE.ReplaceAllString(text, `[turquoise::i]$1[-:-:-]`)
@@ -201,7 +213,7 @@ func colorText() {
 	// text = strings.ReplaceAll(text, `$\rightarrow$`, "->")
 	text = RenderLatex(text)
 	text = alignMarkdownTables(text)
-	textView.SetText(text)
+	return text
 }
 
 func updateStatusLine() {

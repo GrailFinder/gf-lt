@@ -1,6 +1,7 @@
 package main
 
 import (
+	"gf-lt/models"
 	"regexp"
 	"strings"
 )
@@ -293,4 +294,77 @@ func alignMarkdownTables(md string) string {
 		}
 	}
 	return strings.Join(resultLines, "\n")
+}
+
+// leadTagRE matches tview style/colour tags, as written by this package's own
+// renderers ("[red::i]", "[white::b]", "[-:-:-]").
+var leadTagRE = regexp.MustCompile(`\[[^\]]*\]`)
+
+// headerStyle maps a Markdown heading level to its terminal rendering. A
+// terminal has no font sizes, so the level is expressed with what it does
+// have: colour, bold, and an indent that nests deeper levels under shallower
+// ones. The lightest colour goes to the top level so "##" reads as the most
+// prominent line on a dark background.
+func headerStyle(level int) string {
+	switch {
+	case level <= 2:
+		return "[white::b]"
+	case level == 3:
+		return "[yellow::b]"
+	case level == 4:
+		return "[orange::b]"
+	case level == 5:
+		return "[green::b]"
+	default:
+		return "[turquoise::b]"
+	}
+}
+
+// renderMarkdownHeaders converts ATX heading lines ("## Title", "### Title ###")
+// into bold, coloured, indented lines. The leading hashes are dropped and the
+// level is conveyed by style and indent; the tag is left open so the heading's
+// inline markup (bold, code) keeps working and the line's own reset closes it.
+//
+// Only "##" and up are touched (see models.HeaderRE): a single "# " is also
+// shell-comment syntax and tool output is full of those. Heading lines inside
+// fenced code blocks stay verbatim, and lines that already begin with a tview
+// colour/style tag - this renderer's own output, or a message header like
+// "(1) <user>:" - are skipped so the pass is idempotent.
+func renderMarkdownHeaders(text string) string {
+	lines := strings.Split(text, "\n")
+	inFence := false
+	for i, line := range lines {
+		// Look past leading tview tags: on a second pass (colorText re-reads
+		// the text view, whose code blocks are already wrapped in one) the
+		// fence line is "[red::i]```", and missing it would make every "#"
+		// inside the block look like a heading.
+		visible := leadTagRE.ReplaceAllString(strings.TrimLeft(line, " \t"), "")
+		if strings.HasPrefix(visible, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			continue // already styled by this renderer or a message header
+		}
+		m := models.HeaderRE.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		title := strings.TrimSpace(m[2])
+		title = strings.TrimRight(title, "# \t") // closing hashes are optional
+		title = strings.TrimSpace(title)
+		if title == "" {
+			continue // a bare "##" is not a heading worth styling
+		}
+		tag := headerStyle(len(m[1]))
+		indent := strings.Repeat("  ", len(m[1])-2)
+		// Re-apply the tag after any inner reset, so inline **bold** or `code`
+		// inside the heading does not drop back to plain body text.
+		title = strings.ReplaceAll(title, "[-:-:-]", "[-:-:-]"+tag)
+		lines[i] = indent + tag + title + "[-:-:-]"
+	}
+	return strings.Join(lines, "\n")
 }
