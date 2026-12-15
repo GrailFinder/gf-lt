@@ -543,37 +543,47 @@ func makeStatusLine() string {
 // msgLineRange tracks which rendered line range a message occupies.
 type msgLineRange struct {
 	msgIdx    int
+	role      string
 	lineStart int
 	lineEnd   int
 }
 
-// parseMsgHeaderIdx extracts the message index from a line if it starts
-// with a message header like "(0) <role>:"
-func parseMsgHeaderIdx(line string) int {
+// msgHeader is what a transcript line's "(idx) <role>:" prefix says about the
+// message it starts.
+type msgHeader struct {
+	idx  int
+	role string
+}
+
+// parseMsgHeader extracts the index and role from a line if it starts with a
+// message header like "(0) <role>:". Message bodies that happen to contain such
+// a line are indistinguishable from real headers here, as in the whole
+// transcript parser.
+func parseMsgHeader(line string) (msgHeader, bool) {
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "(") {
-		return -1
+		return msgHeader{}, false
 	}
 	closeParen := strings.IndexByte(line, ')')
 	if closeParen < 0 {
-		return -1
+		return msgHeader{}, false
 	}
 	idx, err := strconv.Atoi(line[1:closeParen])
 	if err != nil {
-		return -1
+		return msgHeader{}, false
 	}
 	rest := strings.TrimSpace(line[closeParen+1:])
 	if !strings.HasPrefix(rest, "<") {
-		return -1
+		return msgHeader{}, false
 	}
 	gtEnd := strings.IndexByte(rest, '>')
 	if gtEnd < 0 {
-		return -1
+		return msgHeader{}, false
 	}
 	if strings.TrimSpace(rest[gtEnd+1:]) != ":" {
-		return -1
+		return msgHeader{}, false
 	}
-	return idx
+	return msgHeader{idx: idx, role: strings.TrimSpace(rest[1:gtEnd])}, true
 }
 
 // countRenderedLinesOfLine returns how many rendered (wrapped) lines a
@@ -590,6 +600,97 @@ func countRenderedLinesOfLine(line string, width int) int {
 	return max(rendered, 1)
 }
 
+// transcriptMsgSpans returns the rendered-line span of every message in the
+// transcript, in display order, together with the total number of rendered
+// lines. width is the text view's inner width, needed to account for soft
+// wrapping. The spans are what scrolling can target: a span's lineStart is the
+// row its header lands on.
+func transcriptMsgSpans(text string, width int) (spans []msgLineRange, totalLines int) {
+	if text == "" {
+		return nil, 0
+	}
+	var (
+		cursor    int
+		cur       msgHeader
+		haveCur   bool
+		spanStart int
+	)
+	for _, line := range strings.Split(text, "\n") {
+		if h, ok := parseMsgHeader(line); ok {
+			if haveCur {
+				spans = append(spans, msgLineRange{
+					msgIdx:    cur.idx,
+					role:      cur.role,
+					lineStart: spanStart,
+					lineEnd:   cursor,
+				})
+			}
+			cur, haveCur = h, true
+			spanStart = cursor
+		}
+		cursor += countRenderedLinesOfLine(line, width)
+	}
+	if haveCur {
+		spans = append(spans, msgLineRange{
+			msgIdx:    cur.idx,
+			role:      cur.role,
+			lineStart: spanStart,
+			lineEnd:   cursor,
+		})
+	}
+	return spans, cursor
+}
+
+// jumpToUserMsg scrolls the chat view to the next (dir > 0) or the previous
+// (dir < 0) message written by the user, relative to the top of what is on
+// screen. It returns the message index it landed on, or -1 when there is no
+// such message, which is also what happens at either end of the transcript.
+//
+// Only cfg.UserRole counts as a user message: a turn the human wrote while
+// "writing as" another character is indistinguishable from that character's own
+// turns in the transcript, so it is not a stop.
+func jumpToUserMsg(dir int) int {
+	if textView == nil || cfg == nil || cfg.UserRole == "" {
+		return -1
+	}
+	userRole := cfg.UserRole
+	_, _, width, height := textView.GetInnerRect()
+	spans, totalLines := transcriptMsgSpans(textView.GetText(true), width)
+	if len(spans) == 0 {
+		return -1
+	}
+	if height < 0 {
+		height = 0
+	}
+	// Rows a span can actually be scrolled to: everything shorter than the
+	// viewport-end clamps to the bottom, so two spans down there are
+	// indistinguishable and j must not keep stopping on the same one.
+	maxScroll := max(totalLines-height, 0)
+	reachable := func(s msgLineRange) int { return min(s.lineStart, maxScroll) }
+	row, _ := textView.GetScrollOffset()
+	target := -1
+	if dir > 0 {
+		for i, s := range spans {
+			if s.role == userRole && reachable(s) > row {
+				target = i
+				break
+			}
+		}
+	} else {
+		for i := len(spans) - 1; i >= 0; i-- {
+			if spans[i].role == userRole && reachable(spans[i]) < row {
+				target = i
+				break
+			}
+		}
+	}
+	if target < 0 {
+		return -1
+	}
+	textView.ScrollTo(reachable(spans[target]), 0)
+	return spans[target].msgIdx
+}
+
 // getVisibleMsgRange returns the range of message indices currently visible
 // in the textView widget, plus whether the view is at the top or bottom
 // of the text. Returns ok=false if no messages are visible or the chat
@@ -601,39 +702,9 @@ func getVisibleMsgRange() (first, last int, atTop, atBottom bool, ok bool) {
 		return 0, 0, false, false, false
 	}
 	lastVisible := row + height - 1
-	text := textView.GetText(true)
-	if text == "" {
+	msgSpans, cursor := transcriptMsgSpans(textView.GetText(true), width)
+	if len(msgSpans) == 0 {
 		return 0, 0, false, false, false
-	}
-	logicalLines := strings.Split(text, "\n")
-	var (
-		msgSpans  []msgLineRange
-		cursor    int
-		curIdx    = -1
-		spanStart int
-	)
-	for _, logicalLine := range logicalLines {
-		renderedLines := countRenderedLinesOfLine(logicalLine, width)
-		renderedEnd := cursor + renderedLines
-		if idx := parseMsgHeaderIdx(logicalLine); idx >= 0 {
-			if curIdx >= 0 {
-				msgSpans = append(msgSpans, msgLineRange{
-					msgIdx:    curIdx,
-					lineStart: spanStart,
-					lineEnd:   cursor,
-				})
-			}
-			curIdx = idx
-			spanStart = cursor
-		}
-		cursor = renderedEnd
-	}
-	if curIdx >= 0 {
-		msgSpans = append(msgSpans, msgLineRange{
-			msgIdx:    curIdx,
-			lineStart: spanStart,
-			lineEnd:   cursor,
-		})
 	}
 	first = -1
 	last = -1

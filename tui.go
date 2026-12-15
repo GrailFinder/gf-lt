@@ -86,6 +86,70 @@ func helpKeyCapture(event *tcell.EventKey) *tcell.EventKey {
 	return nil
 }
 
+// transcriptKeyCapture is the key handler for the chat transcript (textView).
+// It is a named function so the vim-style bindings can be exercised without a
+// running tview application.
+//
+// j and k jump between user messages instead of scrolling a single line: the
+// arrow keys still scroll, and the transcript is long enough that stepping a
+// line at a time is rarely what the key is wanted for. Every other vim-style
+// key keeps its old meaning.
+func transcriptKeyCapture(event *tcell.EventKey) *tcell.EventKey {
+	if event.Key() != tcell.KeyRune {
+		return event
+	}
+	switch event.Rune() {
+	case 'j':
+		// Next user message (towards the end of the chat).
+		if idx := jumpToUserMsg(1); idx >= 0 {
+			showToast("msg", fmt.Sprintf("user msg (%d)", idx))
+		}
+		return nil
+	case 'k':
+		// Previous user message (towards the start of the chat).
+		if idx := jumpToUserMsg(-1); idx >= 0 {
+			showToast("msg", fmt.Sprintf("user msg (%d)", idx))
+		}
+		return nil
+	case 'g':
+		textView.ScrollToBeginning()
+		return nil
+	case 'G':
+		textView.ScrollToEnd()
+		return nil
+	case '/':
+		showSearchBar()
+		return nil
+	case 'n':
+		searchNext()
+		return nil
+	case 'N':
+		searchPrev()
+		return nil
+	}
+	return event
+}
+
+// inputAreaKeyCapture is the key handler for the message input box. It only
+// intercepts Insert for a clipboard paste and lets every rune through, so
+// typing stays ordinary typing: the j/k message jump belongs to the transcript
+// handler alone and must never be installed here.
+func inputAreaKeyCapture(event *tcell.EventKey) *tcell.EventKey {
+	if event.Key() != tcell.KeyInsert {
+		return event
+	}
+	// Shift+Insert is the terminal's own paste: xterm and friends send it as
+	// KeyInsert with ModShift and then stream the selection in as input.
+	// Reading the clipboard here as well duplicates the text, and doing that
+	// read on the event goroutine while the terminal is still writing the
+	// paste is how the two sides end up waiting on each other.
+	if event.Modifiers()&tcell.ModShift != 0 {
+		return event
+	}
+	pasteFromClipboardAsync()
+	return nil
+}
+
 var (
 	pages                  *tview.Pages
 	textArea               *tview.TextArea
@@ -191,7 +255,8 @@ var (
 [yellow]Insert[white]: paste from clipboard to the text area (use it instead shift+insert)
 
 === scrolling chat window (some keys similar to vim) ===
-[yellow]arrows up/down and j/k[white]: scroll up and down
+[yellow]arrows up/down[white]: scroll up and down
+[yellow]j/k[white]: jump to the next / previous user message
 [yellow]gg/G[white]: jump to the begging / end of the chat
 [yellow]/[white]: start searching for text
 [yellow]n[white]: go to next search result
@@ -275,6 +340,11 @@ func showToast(title, message string) {
 		return
 	}
 	if cfg.CLIMode {
+		return
+	}
+	// The toast draws into the main TUI layout; without one (unit tests, or a
+	// teardown in progress) there is nothing to show it in.
+	if notificationWidget == nil || flex == nil {
 		return
 	}
 	sanitize := func(s string, maxLen int) string {
@@ -551,21 +621,7 @@ func initTUI() {
 	textArea = tview.NewTextArea().
 		SetPlaceholder("input is multiline; press <Enter> to start the next line;\npress <Esc> to send the message.")
 	textArea.SetBorder(true).SetTitle("input")
-	textArea.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() != tcell.KeyInsert {
-			return event
-		}
-		// Shift+Insert is the terminal's own paste: xterm and friends send it as
-		// KeyInsert with ModShift and then stream the selection in as input.
-		// Reading the clipboard here as well duplicates the text, and doing that
-		// read on the event goroutine while the terminal is still writing the
-		// paste is how the two sides end up waiting on each other.
-		if event.Modifiers()&tcell.ModShift != 0 {
-			return event
-		}
-		pasteFromClipboardAsync()
-		return nil
-	})
+	textArea.SetInputCapture(inputAreaKeyCapture)
 	// Grow the input as soon as its text changes rather than waiting for the
 	// resize ticker: the TextArea scrolls its first line out of view when the
 	// cursor drops below the still-small box, and doing the layout in the same
@@ -620,40 +676,7 @@ func initTUI() {
 			}
 		}
 	})
-	textView.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		// Handle vim-like navigation in TextView
-		if event.Key() == tcell.KeyRune {
-			switch event.Rune() {
-			case 'j':
-				// For line down
-				return event
-			case 'k':
-				// For line up
-				return event
-			case 'g':
-				// Go to beginning
-				textView.ScrollToBeginning()
-				return nil
-			case 'G':
-				// Go to end
-				textView.ScrollToEnd()
-				return nil
-			case '/':
-				// Search functionality - show search bar
-				showSearchBar()
-				return nil
-			case 'n':
-				// Next search result
-				searchNext()
-				return nil
-			case 'N':
-				// Previous search result
-				searchPrev()
-				return nil
-			}
-		}
-		return event
-	})
+	textView.SetInputCapture(transcriptKeyCapture)
 	focusSwitcher[textArea] = textView
 	focusSwitcher[textView] = textArea
 	statusLineWidget = tview.NewTextView().
