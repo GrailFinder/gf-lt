@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -141,24 +142,31 @@ func (p *ProactiveConfig) ContinueCueText() string {
 }
 
 type Config struct {
-	ChatAPI                       string `toml:"ChatAPI"`
-	CompletionAPI                 string `toml:"CompletionAPI"`
-	CurrentAPI                    string
-	CurrentModel                  string `toml:"CurrentModel"`
-	APIMap                        map[string]string
-	FetchModelNameAPI             string `toml:"FetchModelNameAPI"`
-	ShowSys                       bool   `toml:"ShowSys"`
-	LogFile                       string `toml:"LogFile"`
-	UserRole                      string `toml:"UserRole"`
-	ToolRole                      string `toml:"ToolRole"`
-	ToolUse                       bool   `toml:"ToolUse"`
-	StripThinkingFromAPI          bool   `toml:"StripThinkingFromAPI"`
-	StoreThinking                 *bool  `toml:"StoreThinking"` // nil = true; see ShouldStoreThinking
-	ReasoningEffort               string `toml:"ReasoningEffort"`
-	AssistantRole                 string `toml:"AssistantRole"`
-	SysDir                        string `toml:"SysDir"`
-	ChunkLimit                    uint32 `toml:"ChunkLimit"`
-	AutoScrollEnabled             bool   `toml:"AutoScrollEnabled"`
+	ChatAPI              string `toml:"ChatAPI"`
+	CompletionAPI        string `toml:"CompletionAPI"`
+	CurrentAPI           string
+	CurrentModel         string `toml:"CurrentModel"`
+	APIMap               map[string]string
+	FetchModelNameAPI    string `toml:"FetchModelNameAPI"`
+	ShowSys              bool   `toml:"ShowSys"`
+	LogFile              string `toml:"LogFile"`
+	UserRole             string `toml:"UserRole"`
+	ToolRole             string `toml:"ToolRole"`
+	ToolUse              bool   `toml:"ToolUse"`
+	StripThinkingFromAPI bool   `toml:"StripThinkingFromAPI"`
+	StoreThinking        *bool  `toml:"StoreThinking"` // nil = true; see ShouldStoreThinking
+	ReasoningEffort      string `toml:"ReasoningEffort"`
+	AssistantRole        string `toml:"AssistantRole"`
+	SysDir               string `toml:"SysDir"`
+	ChunkLimit           uint32 `toml:"ChunkLimit"`
+	AutoScrollEnabled    bool   `toml:"AutoScrollEnabled"`
+	// Automatic retry on transient API failures (429, 408, 409, 5xx and
+	// network errors). Retries use exponential backoff unless the server sends
+	// Retry-After / Retry-After-Ms. Nil means the default; set APIMaxRetries to
+	// 0 to disable retries.
+	APIMaxRetries                 *int `toml:"APIMaxRetries"`
+	APIRetryBaseDelayMs           *int `toml:"APIRetryBaseDelayMs"`
+	APIRetryMaxDelayMs            *int `toml:"APIRetryMaxDelayMs"`
 	WriteNextMsgAs                string
 	WriteNextMsgAsCompletionAgent string
 	SkipLLMResp                   bool
@@ -523,4 +531,75 @@ func (c *Config) ShouldStoreThinking() bool {
 		return true
 	}
 	return *c.StoreThinking
+}
+
+// Defaults for the chat API retry policy (mirrors pi's agent-level retry
+// defaults: 3 retries, 2s base exponential delay, 60s cap).
+const (
+	DefaultAPIMaxRetries       = 3
+	DefaultAPIRetryBaseDelayMs = 2000
+	DefaultAPIRetryMaxDelayMs  = 60000
+)
+
+// APIRetryMaxRetries returns how many times a failed chat API request is
+// retried. Nil means the default (3); negative values are treated as 0.
+func (c *Config) APIRetryMaxRetries() int {
+	if c.APIMaxRetries == nil {
+		return DefaultAPIMaxRetries
+	}
+	if *c.APIMaxRetries < 0 {
+		return 0
+	}
+	return *c.APIMaxRetries
+}
+
+// APIRetryBaseDelay returns the initial backoff delay. Nil means 2000ms.
+func (c *Config) APIRetryBaseDelay() time.Duration {
+	ms := DefaultAPIRetryBaseDelayMs
+	if c.APIRetryBaseDelayMs != nil {
+		ms = *c.APIRetryBaseDelayMs
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// APIRetryMaxDelay returns the maximum backoff delay. Nil means 60000ms;
+// 0 disables the cap.
+func (c *Config) APIRetryMaxDelay() time.Duration {
+	ms := DefaultAPIRetryMaxDelayMs
+	if c.APIRetryMaxDelayMs != nil {
+		ms = *c.APIRetryMaxDelayMs
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// APIRetryDelay returns the exponential backoff delay before retry attempt
+// (1-based: base, 2*base, 4*base, ...), capped at APIRetryMaxDelay unless the
+// cap is disabled (0).
+func (c *Config) APIRetryDelay(attempt int) time.Duration {
+	base := c.APIRetryBaseDelay()
+	if base <= 0 || attempt < 1 {
+		return 0
+	}
+	max := c.APIRetryMaxDelay()
+	delay := base
+	for i := 1; i < attempt; i++ {
+		if max > 0 && delay >= max {
+			return max
+		}
+		if delay > (1<<62)/2 {
+			delay = 1 << 62
+		} else {
+			delay *= 2
+		}
+	}
+	if max > 0 && delay > max {
+		delay = max
+	}
+	return delay
 }

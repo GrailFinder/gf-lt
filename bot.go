@@ -984,55 +984,85 @@ func sendMsgToLLM(body io.Reader) {
 		cancelReq()
 	}()
 
-	req, err := http.NewRequestWithContext(reqCtx, "POST", cfg.CurrentAPI, bytes.NewReader(bodyBytes))
-	if err != nil {
-		logger.Error("newreq error", "error", err)
-		showToast("error", "apicall failed:"+err.Error())
-		streamDone <- true
-		return
-	}
-	req.Header.Add("Accept", "application/json")
-	req.Header.Add("Content-Type", "application/json")
-	req.Header.Add("Authorization", "Bearer "+chunkParser.GetToken())
-	req.Header.Set("Accept-Encoding", "gzip")
-	if hp, ok := chunkParser.(headerProvider); ok {
-		for name, value := range hp.GetHeaders() {
-			req.Header.Set(name, value)
-		}
-	}
-	// nolint
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			// F6 (or barge-in, or shutdown) cancelled us; the round is being
-			// torn down on purpose, so say nothing about an "API error".
-			logger.Info("request cancelled before the response started", "link", cfg.CurrentAPI)
-			streamDone <- true
-			return
-		}
-		logger.Error("llamacpp api", "error", err)
-		showToast("error", "apicall failed:"+err.Error())
-		streamDone <- true
-		return
-	}
-	// Check if the initial response is an error before starting to stream
-	if resp.StatusCode >= 400 {
-		// Read the response body to get detailed error information
-		respBodyBytes, err := io.ReadAll(resp.Body)
+	maxRetries := cfg.APIRetryMaxRetries()
+	var (
+		resp          *http.Response
+		detailedError string
+	)
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(reqCtx, "POST", cfg.CurrentAPI, bytes.NewReader(bodyBytes))
 		if err != nil {
-			logger.Error("failed to read error response body", "error", err, "status_code", resp.StatusCode)
-			detailedError := fmt.Sprintf("HTTP Status: %d, Failed to read response body: %v", resp.StatusCode, err)
-			showToast("API Error", detailedError)
-			resp.Body.Close()
+			logger.Error("newreq error", "error", err)
+			showToast("error", "apicall failed:"+err.Error())
 			streamDone <- true
 			return
 		}
-		// Parse the error response for detailed information
-		detailedError := extractDetailedErrorFromBytes(respBodyBytes, resp.StatusCode)
+		req.Header.Add("Accept", "application/json")
+		req.Header.Add("Content-Type", "application/json")
+		req.Header.Add("Authorization", "Bearer "+chunkParser.GetToken())
+		req.Header.Set("Accept-Encoding", "gzip")
+		if hp, ok := chunkParser.(headerProvider); ok {
+			for name, value := range hp.GetHeaders() {
+				req.Header.Set(name, value)
+			}
+		}
+		// nolint
+		resp, err = httpClient.Do(req)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				// F6 (or barge-in, or shutdown) cancelled us; the round is being
+				// torn down on purpose, so say nothing about an "API error".
+				logger.Info("request cancelled before the response started", "link", cfg.CurrentAPI)
+				streamDone <- true
+				return
+			}
+			if attempt < maxRetries {
+				delay := apiRetryDelay(cfg, attempt+1, nil)
+				logger.Warn("API request failed, retrying", "error", err, "attempt", attempt+1, "max_retries", maxRetries, "delay", delay, "link", cfg.CurrentAPI)
+				showToast("API retry", fmt.Sprintf("Request failed, retrying in %s (%d/%d)", delay.Round(time.Second), attempt+1, maxRetries))
+				if !sleepRetry(reqCtx, delay) {
+					logger.Info("request cancelled while waiting to retry", "link", cfg.CurrentAPI)
+					streamDone <- true
+					return
+				}
+				continue
+			}
+			logger.Error("llamacpp api", "error", err)
+			showToast("error", "apicall failed:"+err.Error())
+			streamDone <- true
+			return
+		}
+		if resp.StatusCode < 400 {
+			break
+		}
+		// Check if the initial response is an error before starting to stream.
+		// Read the response body to get detailed error information.
+		respBodyBytes, readErr := io.ReadAll(resp.Body)
+		respHeaders := resp.Header
+		resp.Body.Close()
+		if readErr != nil {
+			logger.Error("failed to read error response body", "error", readErr, "status_code", resp.StatusCode)
+			detailedError = fmt.Sprintf("HTTP Status: %d, Failed to read response body: %v", resp.StatusCode, readErr)
+		} else {
+			detailedError = extractDetailedErrorFromBytes(respBodyBytes, resp.StatusCode)
+		}
+		if attempt < maxRetries && shouldRetryAPIResponse(resp.StatusCode, detailedError) {
+			delay := apiRetryDelay(cfg, attempt+1, respHeaders)
+			logger.Warn("API returned retryable error status, retrying", "status_code", resp.StatusCode, "attempt", attempt+1, "max_retries", maxRetries, "delay", delay, "detailed_error", detailedError)
+			showToast("API retry", fmt.Sprintf("HTTP %d, retrying in %s (%d/%d)", resp.StatusCode, delay.Round(time.Second), attempt+1, maxRetries))
+			if !sleepRetry(reqCtx, delay) {
+				logger.Info("request cancelled while waiting to retry", "link", cfg.CurrentAPI)
+				streamDone <- true
+				return
+			}
+			continue
+		}
+		break
+	}
+	if resp.StatusCode >= 400 {
 		logger.Error("API returned error status", "status_code", resp.StatusCode, "detailed_error", detailedError)
 		dumpRequestToFile(cfg.CurrentAPI, bodyBytes, chunkParser.GetToken(), resp.StatusCode)
 		showToast("API Error", detailedError)
-		resp.Body.Close()
 		streamDone <- true
 		return
 	}

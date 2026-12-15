@@ -30,6 +30,12 @@ ToolRole = "tool"
 AssistantRole = "assistant"
 SysDir = "sysprompts"     # relative paths resolve against the config.toml directory
 ChunkLimit = 100000
+# Automatic retries on transient chat API failures (429, 408, 409, 5xx, and
+# network errors). Backoff is exponential unless the server sends Retry-After
+# / Retry-After-Ms. Set APIMaxRetries = 0 to disable retries.
+APIMaxRetries = 3             # default: 3; 0 disables
+APIRetryBaseDelayMs = 2000    # first retry delay; doubles each retry (2s, 4s, 8s)
+APIRetryMaxDelayMs = 60000    # cap on any single delay; 0 = no cap
 AutoScrollEnabled = true
 AutoCleanToolCallsFromCtx = false
 # Automatic date/time markers in the conversation: "off" (default), "before",

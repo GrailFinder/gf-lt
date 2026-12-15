@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestTTSVoiceFallsBackToFlatKeysWithoutPresets(t *testing.T) {
@@ -148,5 +149,74 @@ func TestLoadConfigSysDirDefaultsToConfigDir(t *testing.T) {
 	}
 	if want := filepath.Join(dir, "cards"); cfg.SysDir != want {
 		t.Errorf("SysDir = %q, want %q", cfg.SysDir, want)
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestAPIRetryDefaultsAndBackoff(t *testing.T) {
+	c := &Config{}
+	if got := c.APIRetryMaxRetries(); got != DefaultAPIMaxRetries {
+		t.Errorf("default APIRetryMaxRetries = %d, want %d", got, DefaultAPIMaxRetries)
+	}
+	wantDelays := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, want := range wantDelays {
+		if got := c.APIRetryDelay(i + 1); got != want {
+			t.Errorf("APIRetryDelay(%d) = %v, want %v", i+1, got, want)
+		}
+	}
+
+	c.APIMaxRetries = intPtr(0)
+	if got := c.APIRetryMaxRetries(); got != 0 {
+		t.Errorf("explicit 0 APIRetryMaxRetries = %d, want 0", got)
+	}
+
+	c.APIRetryBaseDelayMs = intPtr(100)
+	c.APIRetryMaxDelayMs = intPtr(500)
+	if got := c.APIRetryDelay(1); got != 100*time.Millisecond {
+		t.Errorf("overridden base delay = %v, want 100ms", got)
+	}
+	if got := c.APIRetryDelay(3); got != 400*time.Millisecond {
+		t.Errorf("attempt 3 delay = %v, want 400ms", got)
+	}
+	if got := c.APIRetryDelay(4); got != 500*time.Millisecond {
+		t.Errorf("capped delay = %v, want 500ms", got)
+	}
+
+	// A zero max delay disables the cap.
+	c.APIRetryMaxDelayMs = intPtr(0)
+	if got := c.APIRetryDelay(4); got != 800*time.Millisecond {
+		t.Errorf("uncapped attempt 4 delay = %v, want 800ms", got)
+	}
+
+	c.APIRetryBaseDelayMs = intPtr(0)
+	if got := c.APIRetryDelay(1); got != 0 {
+		t.Errorf("zero base delay = %v, want 0", got)
+	}
+}
+
+func TestLoadConfigAPIRetryKeys(t *testing.T) {
+	dir := t.TempDir()
+	fn := filepath.Join(dir, "config.toml")
+	content := `ChatAPI = "http://localhost:8080/v1/chat/completions"
+APIMaxRetries = 5
+APIRetryBaseDelayMs = 100
+APIRetryMaxDelayMs = 2000
+`
+	if err := os.WriteFile(fn, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := LoadConfig(fn)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := cfg.APIRetryMaxRetries(); got != 5 {
+		t.Errorf("APIRetryMaxRetries = %d, want 5", got)
+	}
+	if got := cfg.APIRetryDelay(2); got != 200*time.Millisecond {
+		t.Errorf("APIRetryDelay(2) = %v, want 200ms", got)
+	}
+	if got := cfg.APIRetryDelay(10); got != 2000*time.Millisecond {
+		t.Errorf("APIRetryDelay(10) = %v, want 2000ms cap", got)
 	}
 }
