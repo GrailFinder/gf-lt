@@ -116,8 +116,9 @@ CharSpecificContextTag = "@"
 AutoTurn = true
 StripThinkingFromAPI = true  # Do NOT send <think> blocks to the LLM. Thinking is still kept in chat history unless StoreThinking=false
 StoreThinking = true        # Keep <think> blocks in chatBody/storage/display. Independent of StripThinkingFromAPI. Default: true
-# OpenRouter reasoning configuration (only applies to OpenRouter chat API)
-# Valid values: xhigh, high, medium, low, minimal, none (empty or none = disabled)
+# Reasoning configuration for OpenRouter chat and DeepSeek V4 models (DeepSeek
+# API or OpenCode Go). Valid values: xhigh, high, medium, low, minimal, none,
+# off (empty/none/off disables reasoning).
 # Models that support reasoning will include thinking content wrapped in <think> tags
 ReasoningEffort = "medium"
 # playwright tools

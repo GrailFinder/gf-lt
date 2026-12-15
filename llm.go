@@ -491,6 +491,10 @@ func (op LCPChat) FormMsg(msg, role string, resume bool) (io.Reader, error) {
 		ChatBody: bodyCopy,
 		Tools:    nil,
 	}
+	if isOpenCodeGoAPI(cfg.CurrentAPI) && models.IsDeepSeekModel(chatBody.Model) {
+		req.Thinking, req.ReasoningEffort = models.DeepSeekReasoningPlan(chatBody.Model, cfg.ReasoningEffort)
+		models.PrepareDeepSeekMessages(bodyCopy.Messages, !cfg.StripThinkingFromAPI)
+	}
 	if cfg.ToolUse && !resume && role != cfg.ToolRole {
 		var allTools []any
 		for _, t := range tools.BaseTools {
@@ -704,6 +708,8 @@ func (ds DeepSeekerChat) FormMsg(msg, role string, resume bool) (io.Reader, erro
 	bodyCopy.Messages = consolidateAssistantMessages(bodyCopy.Messages)
 	bodyCopy.Messages = sanitizeToolMessagesForAPI(bodyCopy.Messages)
 	dsBody := models.NewDSChatReq(*bodyCopy)
+	dsBody.Thinking, dsBody.ReasoningEffort = models.DeepSeekReasoningPlan(chatBody.Model, cfg.ReasoningEffort)
+	models.PrepareDeepSeekMessages(bodyCopy.Messages, !cfg.StripThinkingFromAPI)
 	data, err := json.Marshal(dsBody)
 	if err != nil {
 		logger.Error("failed to form a msg", "error", err)

@@ -114,58 +114,72 @@ type RoleMsg struct {
 	// shown in the transcript even when tool messages are collapsed and are
 	// never treated as nudge markers or tool-call results.
 	IsTimeStamp bool `json:"is_time_stamp,omitempty"`
+	// ReasoningContent and IncludeReasoningContent are transient API-copy-only
+	// fields for providers that require reasoning_content on assistant messages
+	// (DeepSeek V4). They are not persisted unless IncludeReasoningContent is set.
+	ReasoningContent        string `json:"-"`
+	IncludeReasoningContent bool   `json:"-"`
 }
 
 // MarshalJSON implements custom JSON marshaling for RoleMsg
 //
 //nolint:gocritic
 func (m RoleMsg) MarshalJSON() ([]byte, error) {
+	var reasoningContent *string
+	if m.IncludeReasoningContent {
+		rc := m.ReasoningContent
+		reasoningContent = &rc
+	}
 	if m.HasContentParts {
 		// Use structured content format
 		aux := struct {
-			Role           string         `json:"role"`
-			Content        []any          `json:"content"`
-			ToolCallID     string         `json:"tool_call_id,omitempty"`
-			ToolCall       *ToolCall      `json:"tool_call,omitempty"`
-			ToolCalls      []ToolCall     `json:"tool_calls,omitempty"`
-			IsShellCommand bool           `json:"is_shell_command,omitempty"`
-			KnownTo        []string       `json:"known_to,omitempty"`
-			Stats          *ResponseStats `json:"stats,omitempty"`
-			IsTimeStamp    bool           `json:"is_time_stamp,omitempty"`
+			Role             string         `json:"role"`
+			Content          []any          `json:"content"`
+			ToolCallID       string         `json:"tool_call_id,omitempty"`
+			ToolCall         *ToolCall      `json:"tool_call,omitempty"`
+			ToolCalls        []ToolCall     `json:"tool_calls,omitempty"`
+			ReasoningContent *string        `json:"reasoning_content,omitempty"`
+			IsShellCommand   bool           `json:"is_shell_command,omitempty"`
+			KnownTo          []string       `json:"known_to,omitempty"`
+			Stats            *ResponseStats `json:"stats,omitempty"`
+			IsTimeStamp      bool           `json:"is_time_stamp,omitempty"`
 		}{
-			Role:           m.Role,
-			Content:        m.ContentParts,
-			ToolCallID:     m.ToolCallID,
-			ToolCall:       m.ToolCall,
-			ToolCalls:      m.ToolCalls,
-			IsShellCommand: m.IsShellCommand,
-			KnownTo:        m.KnownTo,
-			Stats:          m.Stats,
-			IsTimeStamp:    m.IsTimeStamp,
+			Role:             m.Role,
+			Content:          m.ContentParts,
+			ToolCallID:       m.ToolCallID,
+			ToolCall:         m.ToolCall,
+			ToolCalls:        m.ToolCalls,
+			ReasoningContent: reasoningContent,
+			IsShellCommand:   m.IsShellCommand,
+			KnownTo:          m.KnownTo,
+			Stats:            m.Stats,
+			IsTimeStamp:      m.IsTimeStamp,
 		}
 		return json.Marshal(aux)
 	} else {
 		// Use simple content format
 		aux := struct {
-			Role           string         `json:"role"`
-			Content        string         `json:"content"`
-			ToolCallID     string         `json:"tool_call_id,omitempty"`
-			ToolCall       *ToolCall      `json:"tool_call,omitempty"`
-			ToolCalls      []ToolCall     `json:"tool_calls,omitempty"`
-			IsShellCommand bool           `json:"is_shell_command,omitempty"`
-			KnownTo        []string       `json:"known_to,omitempty"`
-			Stats          *ResponseStats `json:"stats,omitempty"`
-			IsTimeStamp    bool           `json:"is_time_stamp,omitempty"`
+			Role             string         `json:"role"`
+			Content          string         `json:"content"`
+			ToolCallID       string         `json:"tool_call_id,omitempty"`
+			ToolCall         *ToolCall      `json:"tool_call,omitempty"`
+			ToolCalls        []ToolCall     `json:"tool_calls,omitempty"`
+			ReasoningContent *string        `json:"reasoning_content,omitempty"`
+			IsShellCommand   bool           `json:"is_shell_command,omitempty"`
+			KnownTo          []string       `json:"known_to,omitempty"`
+			Stats            *ResponseStats `json:"stats,omitempty"`
+			IsTimeStamp      bool           `json:"is_time_stamp,omitempty"`
 		}{
-			Role:           m.Role,
-			Content:        m.Content,
-			ToolCallID:     m.ToolCallID,
-			ToolCall:       m.ToolCall,
-			ToolCalls:      m.ToolCalls,
-			IsShellCommand: m.IsShellCommand,
-			KnownTo:        m.KnownTo,
-			Stats:          m.Stats,
-			IsTimeStamp:    m.IsTimeStamp,
+			Role:             m.Role,
+			Content:          m.Content,
+			ToolCallID:       m.ToolCallID,
+			ToolCall:         m.ToolCall,
+			ToolCalls:        m.ToolCalls,
+			ReasoningContent: reasoningContent,
+			IsShellCommand:   m.IsShellCommand,
+			KnownTo:          m.KnownTo,
+			Stats:            m.Stats,
+			IsTimeStamp:      m.IsTimeStamp,
 		}
 		return json.Marshal(aux)
 	}
@@ -323,17 +337,19 @@ func (m *RoleMsg) Copy() RoleMsg {
 		}
 	}
 	return RoleMsg{
-		Role:            m.Role,
-		Content:         m.Content,
-		ContentParts:    parts,
-		ToolCallID:      m.ToolCallID,
-		KnownTo:         m.KnownTo,
-		Stats:           m.Stats,
-		HasContentParts: m.HasContentParts,
-		ToolCall:        tc,
-		ToolCalls:       tcs,
-		IsShellCommand:  m.IsShellCommand,
-		IsTimeStamp:     m.IsTimeStamp,
+		Role:                    m.Role,
+		Content:                 m.Content,
+		ContentParts:            parts,
+		ToolCallID:              m.ToolCallID,
+		KnownTo:                 m.KnownTo,
+		Stats:                   m.Stats,
+		HasContentParts:         m.HasContentParts,
+		ToolCall:                tc,
+		ToolCalls:               tcs,
+		IsShellCommand:          m.IsShellCommand,
+		IsTimeStamp:             m.IsTimeStamp,
+		ReasoningContent:        m.ReasoningContent,
+		IncludeReasoningContent: m.IncludeReasoningContent,
 	}
 }
 
@@ -558,7 +574,9 @@ type Tool struct {
 
 type OpenAIReq struct {
 	*ChatBody
-	Tools any `json:"tools"`
+	Tools           any             `json:"tools"`
+	Thinking        *ThinkingConfig `json:"thinking,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
 }
 
 // ===

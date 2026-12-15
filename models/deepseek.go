@@ -1,14 +1,24 @@
 package models
 
+import "strings"
+
+// ThinkingConfig is DeepSeek's top-level thinking switch:
+// {"type":"enabled"} or {"type":"disabled"}.
+type ThinkingConfig struct {
+	Type string `json:"type"`
+}
+
 type DSChatReq struct {
-	Messages         []RoleMsg `json:"messages"`
-	Model            string    `json:"model"`
-	Stream           bool      `json:"stream"`
-	FrequencyPenalty int       `json:"frequency_penalty"`
-	MaxTokens        int       `json:"max_tokens"`
-	PresencePenalty  int       `json:"presence_penalty"`
-	Temperature      float32   `json:"temperature"`
-	TopP             float32   `json:"top_p"`
+	Messages         []RoleMsg       `json:"messages"`
+	Model            string          `json:"model"`
+	Stream           bool            `json:"stream"`
+	FrequencyPenalty int             `json:"frequency_penalty"`
+	MaxTokens        int             `json:"max_tokens"`
+	PresencePenalty  int             `json:"presence_penalty"`
+	Temperature      float32         `json:"temperature"`
+	TopP             float32         `json:"top_p"`
+	Thinking         *ThinkingConfig `json:"thinking,omitempty"`
+	ReasoningEffort  string          `json:"reasoning_effort,omitempty"`
 	// ResponseFormat   struct {
 	// 	Type string `json:"type"`
 	// } `json:"response_format"`
@@ -18,6 +28,102 @@ type DSChatReq struct {
 	// ToolChoice    string  `json:"tool_choice"`
 	// Logprobs      bool    `json:"logprobs"`
 	// TopLogprobs   any     `json:"top_logprobs"`
+}
+
+// IsDeepSeekModel reports whether a model id belongs to the DeepSeek family.
+func IsDeepSeekModel(model string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "deepseek")
+}
+
+// DeepSeekReasoningPlan maps the configured ReasoningEffort onto DeepSeek's
+// top-level thinking/reasoning_effort fields. DeepSeek V4 has two candidate
+// effort levels, high and max (V4.1 Flash also low); medium/minimal are clamped
+// the same way pi's model catalog does: V4.1 Flash medium -> high, V4 Pro
+// low/medium -> high.
+//
+// An empty effort, "none" or "off" disables thinking. V4.1 Flash has no off
+// level in the catalog, so the thinking field is omitted there instead of
+// sending an explicit disabled switch.
+func DeepSeekReasoningPlan(model, effort string) (*ThinkingConfig, string) {
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	e := strings.ToLower(strings.TrimSpace(effort))
+	if e == "" || e == "none" || e == "off" {
+		if strings.Contains(lowerModel, "deepseek-v4.1") {
+			return nil, ""
+		}
+		return &ThinkingConfig{Type: "disabled"}, ""
+	}
+	mapped := "high"
+	if strings.Contains(lowerModel, "deepseek-v4-pro") {
+		switch e {
+		case "max", "xhigh":
+			mapped = "max"
+		case "high":
+			mapped = "high"
+		default: // low, minimal, medium, unknown
+			mapped = "high"
+		}
+	} else {
+		switch e {
+		case "minimal", "low":
+			mapped = "low"
+		case "medium", "high":
+			mapped = "high"
+		case "xhigh", "max":
+			mapped = "max"
+		default:
+			mapped = "high"
+		}
+	}
+	return &ThinkingConfig{Type: "enabled"}, mapped
+}
+
+// thinkingText extracts the combined contents of <think> blocks.
+func thinkingText(text string) string {
+	matches := ThinkRE.FindAllString(text, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(matches))
+	for _, match := range matches {
+		inner := strings.TrimPrefix(match, "<think>")
+		inner = strings.TrimSuffix(inner, "</think>")
+		inner = strings.TrimSpace(inner)
+		if inner != "" {
+			parts = append(parts, inner)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// PrepareDeepSeekMessages adapts API-copy messages for DeepSeek V4:
+//   - strips the non-standard stats field from every message
+//   - sets reasoning_content on every assistant message (DeepSeek V4 requires
+//     the field even when empty)
+//   - when preserveThinking is true, moves <think> text out of content into
+//     reasoning_content so prior reasoning is replayed natively instead of as
+//     literal tags
+func PrepareDeepSeekMessages(msgs []RoleMsg, preserveThinking bool) {
+	for i := range msgs {
+		m := &msgs[i]
+		m.Stats = nil
+		if m.Role != "assistant" {
+			continue
+		}
+		m.IncludeReasoningContent = true
+		if !preserveThinking {
+			m.ReasoningContent = ""
+			continue
+		}
+		text := m.GetText()
+		thinking := thinkingText(text)
+		if thinking != "" {
+			m.ReasoningContent = thinking
+		}
+		if strings.Contains(text, "<think>") {
+			m.SetText(strings.TrimSpace(ThinkRE.ReplaceAllString(text, "")))
+		}
+	}
 }
 
 func NewDSChatReq(cb ChatBody) DSChatReq {

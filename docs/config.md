@@ -377,9 +377,9 @@ The two options are independent: all four combinations are valid (e.g. `StoreThi
 with `StripThinkingFromAPI = false` means thinking is shown live but kept nowhere).
 
 #### ReasoningEffort (`"medium"`)
-- OpenRouter reasoning configuration (only applies to OpenRouter chat API). Valid values: `xhigh`, `high`, `medium`, `low`, `minimal`, `none`. Empty or `none` disables reasoning.
-- The props-table row (`Ctrl+P` → `Reasoning effort (OR)`) only appears while an
-  OpenRouter endpoint is the current API.
+- Reasoning configuration for OpenRouter chat and DeepSeek V4 models (DeepSeek API or OpenCode Go). Valid values: `xhigh`, `high`, `medium`, `low`, `minimal`, `none`, `off`. Empty, `none` or `off` disables reasoning.
+- For DeepSeek V4 models (OpenCode Go `deepseek-v4.1-flash` / `deepseek-v4-pro`, or the DeepSeek API), gf-lt sends the DeepSeek `thinking` and `reasoning_effort` fields and includes `reasoning_content` on assistant messages. `medium` maps to `high` on models that only expose low/high/max levels. With `StripThinkingFromAPI = false`, `<think>` blocks are moved out of `content` into `reasoning_content` instead of being sent as literal tags.
+- The props-table row (`Ctrl+P` → `Reasoning effort`) appears while the current API is OpenRouter, DeepSeek, or OpenCode Go with a DeepSeek model selected.
 
 ## Environment Variables
 

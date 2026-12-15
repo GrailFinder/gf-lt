@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"gf-lt/models"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,13 +162,18 @@ func fixedPropsRows() []*propsRow {
 			options: []string{"Debug", "Info", "Warn"},
 			value:   GetLogLevel,
 			onText:  func(option string) { setLogLevel(option) }},
-		// Reasoning effort is an OpenRouter request field; on any other API it
-		// would be a row that changes nothing, so it follows the active API.
-		{kind: rowKindListPopup, label: "Reasoning effort (OR)",
-			options: []string{"", "none", "minimal", "low", "medium", "high", "xhigh"},
+		// Reasoning effort applies to OpenRouter chat and DeepSeek V4 models
+		// (DeepSeek API or OpenCode Go). On other APIs it would be a no-op.
+		{kind: rowKindListPopup, label: "Reasoning effort",
+			options: []string{"", "none", "off", "minimal", "low", "medium", "high", "xhigh", "max"},
 			value:   func() string { return cfg.ReasoningEffort },
 			onText:  func(option string) { cfg.ReasoningEffort = option },
-			visible: func() bool { return strings.Contains(cfg.CurrentAPI, "openrouter.ai") }},
+			visible: func() bool {
+				if strings.Contains(cfg.CurrentAPI, "openrouter.ai") || strings.Contains(cfg.CurrentAPI, "deepseek.com") {
+					return true
+				}
+				return isOpenCodeGoAPI(cfg.CurrentAPI) && chatBody != nil && models.IsDeepSeekModel(chatBody.Model)
+			}},
 		// Automatic date/time markers around conversational messages.
 		{kind: rowKindListPopup, label: "Message timestamps",
 			options: []string{"Off", "Before", "After"},

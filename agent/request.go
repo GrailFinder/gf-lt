@@ -153,6 +153,8 @@ func (ag *AgentClient) buildRequest() ([]byte, error) {
 	case isDeepSeek:
 		// DeepSeek chat
 		req := models.NewDSChatReq(*ag.chatBody)
+		req.Thinking, req.ReasoningEffort = models.DeepSeekReasoningPlan(ag.chatBody.Model, ag.cfg.ReasoningEffort)
+		models.PrepareDeepSeekMessages(ag.chatBody.Messages, !ag.cfg.StripThinkingFromAPI)
 		return json.Marshal(req)
 	case isOpenRouter:
 		// OpenRouter chat - agents don't use reasoning by default
@@ -163,6 +165,10 @@ func (ag *AgentClient) buildRequest() ([]byte, error) {
 		req := models.OpenAIReq{
 			ChatBody: ag.chatBody,
 			Tools:    ag.tools,
+		}
+		if ag.isOpenCodeGo() && models.IsDeepSeekModel(ag.chatBody.Model) {
+			req.Thinking, req.ReasoningEffort = models.DeepSeekReasoningPlan(ag.chatBody.Model, ag.cfg.ReasoningEffort)
+			models.PrepareDeepSeekMessages(ag.chatBody.Messages, !ag.cfg.StripThinkingFromAPI)
 		}
 		return json.Marshal(req)
 	}
