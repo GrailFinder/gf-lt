@@ -58,6 +58,8 @@ var (
 	lastToolCall           *models.FuncCall
 	lastCompletedToolCalls []models.ToolCall
 	lastRespStats          *models.ResponseStats
+	// toolLoopGuard tracks consecutive identical tool batches across rounds.
+	toolLoopGuard toolLoopGuardState
 	// lastRoundEnd is the wall time of the most recent completed round (unix
 	// nanos, 0 = no round yet). The proactive nudge waits MinIdle after this.
 	lastRoundEnd  atomic.Int64
@@ -1149,23 +1151,28 @@ func sendMsgToLLM(body io.Reader) {
 			// }
 			// continue
 		}
-		if len(line) <= 1 {
+		// SSE may carry comment/keepalive lines (": keep-alive") or blank
+		// separators, which are not events. Skip them instead of feeding
+		// fragments such as "-alive\n" into the JSON parser.
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 || line[0] == ':' {
 			if interruptResp.Load() {
 				goto interrupt // get unstuck from bad connection
 			}
-			continue // skip \n
-		}
-		// starts with -> data:
-		if len(line) < 6 {
 			continue
 		}
-		line = line[6:]
+		// starts with -> data:
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		line = bytes.TrimSpace(line[5:])
 		logger.Debug("debugging resp", "line", string(line))
-		if bytes.Equal(line, []byte("[DONE]\n")) {
+		if bytes.Equal(line, []byte("[DONE]")) {
 			streamDone <- true
 			break
 		}
-		if bytes.Equal(line, []byte("ROUTER PROCESSING\n")) {
+		if bytes.Equal(line, []byte("ROUTER PROCESSING")) {
 			continue
 		}
 		chunk, err = chunkParser.ParseChunk(line)
@@ -1184,21 +1191,6 @@ func sendMsgToLLM(body io.Reader) {
 		// 	streamDone <- true
 		// 	break
 		// }
-		if chunk.Finished {
-			// Close the thinking block if it is still open
-			if thinkingBlockOpen {
-				chunkChan <- "</think>"
-				tokenCount++
-			}
-			if chunk.Chunk != "" {
-				logger.Warn("text inside of finish llmchunk", "chunk", chunk, "counter", counter)
-				answerText = strings.ReplaceAll(chunk.Chunk, "\n\n", "\n")
-				chunkChan <- answerText
-				tokenCount++
-			}
-			streamDone <- true
-			break
-		}
 		if counter == 0 {
 			chunk.Chunk = strings.TrimPrefix(chunk.Chunk, " ")
 		}
@@ -1240,7 +1232,9 @@ func sendMsgToLLM(body io.Reader) {
 			chunkChan <- answerText
 			tokenCount++
 		}
-		// Accumulate tool call deltas by index for multi-tool-call support
+		// Accumulate tool call deltas by index for multi-tool-call support.
+		// Some providers send the last argument deltas in the same chunk that
+		// carries finish_reason, so this must run before the finish check.
 		for _, tc := range chunk.ToolCalls {
 			acc, ok := toolCallAcc[tc.Index]
 			if !ok {
@@ -1254,6 +1248,15 @@ func sendMsgToLLM(body io.Reader) {
 				acc.Name = tc.Function.Name
 			}
 			acc.Args += tc.Function.Arguments
+		}
+		if chunk.Finished {
+			// Close the thinking block if it is still open
+			if thinkingBlockOpen {
+				chunkChan <- "</think>"
+				tokenCount++
+			}
+			streamDone <- true
+			break
 		}
 	interrupt:
 		if interruptResp.Load() { // read bytes, so it would not get into beginning of the next req
@@ -1394,6 +1397,7 @@ func chatRound(r *models.ChatRoundReq) error {
 	}()
 	// check that there is a model set to use if is not local
 	choseChunkParser()
+	toolLoopGuard.Reset()
 	maybeAutoCompact()
 	reader, err := chunkParser.FormMsg(r.UserMsg, r.Role, r.Resume)
 	if reader == nil || err != nil {
@@ -1786,6 +1790,24 @@ func handleBatchToolCalls(textContent string, toolCalls []models.ToolCall) bool 
 	}
 	chatBody.Messages[lastMsgIdx].Content = textContent
 	chatBody.Messages[lastMsgIdx].ToolCalls = toolCalls
+	for i := range toolCalls {
+		toolCalls[i] = ensureToolCallShape(toolCalls[i])
+	}
+	chatBody.Messages[lastMsgIdx].ToolCalls = toolCalls
+	if toolLoopGuard.shouldStop(toolCalls) {
+		batchKey := toolBatchKey(toolCalls)
+		count := toolLoopGuard.count
+		logger.Warn("tool loop guard stopped repeated batch", "batch", batchKey, "count", count)
+		toolLoopGuard.Reset()
+		chatBody.Messages[lastMsgIdx].Content = textContent + fmt.Sprintf("\n\n[stopped: repeated tool batch x%d — no more tool calls were run]", count)
+		cleanChatBody()
+		refreshChatDisplay()
+		updateStatusLine()
+		if err := updateStorageChat(activeChatName, chatBody.Messages); err != nil {
+			logger.Warn("failed to update storage", "error", err, "name", activeChatName)
+		}
+		return false
+	}
 	// Check if any tool call requires VRAM management (unload LLM, let MCP use VRAM, reload)
 	var origModel string
 	if mcpManager != nil {
@@ -1854,6 +1876,14 @@ func executeOneToolCall(tc models.ToolCall) {
 	args, err := convertJSONToMapStringString(tc.FuncCall.Args)
 	if err != nil {
 		logger.Error("failed to parse tool call args", "name", tc.FuncCall.Name, "args", tc.FuncCall.Args, "error", err)
+		// Every assistant tool_call needs a matching tool response or the
+		// next API request has an unpaired call and the model cannot recover.
+		toolMsg := fmt.Sprintf("[tool_error: invalid_args] failed to parse %s arguments: %s\nhint: arguments must be a complete JSON object matching the tool schema; retry with valid JSON", tc.FuncCall.Name, err)
+		outputHandler.Writef("\n[yellow::i][tool: %s...][-:-:-]\nargs: %s\n%s", tc.FuncCall.Name, tc.FuncCall.Args, toolMsg)
+		appendToolResponseMsg(tc, models.RoleMsg{
+			Role:    cfg.ToolRole,
+			Content: toolMsg,
+		})
 		return
 	}
 	// Command policy (veto/confirm) is enforced inside the bash tool itself,
@@ -1999,7 +2029,73 @@ func executeOneToolCall(tc models.ToolCall) {
 	}
 	outputHandler.Writef("%s[-:-:b](%d) <%s>: [-:-:-]\n%s\n",
 		"\n\n", len(chatBody.Messages), cfg.ToolRole, toolResponseMsg.GetText())
+	appendToolResponseMsg(tc, toolResponseMsg)
+}
+
+func appendToolResponseMsg(tc models.ToolCall, toolResponseMsg models.RoleMsg) {
+	toolResponseMsg.ToolCallID = tc.ID
 	chatBody.Messages = append(chatBody.Messages, toolResponseMsg)
+}
+
+// ensureToolCallShape gives malformed assistant tool calls safe defaults so the
+// execution path and the API pairing logic see a stable shape.
+func ensureToolCallShape(tc models.ToolCall) models.ToolCall {
+	tc.ID = strings.TrimSpace(tc.ID)
+	if tc.ID == "" {
+		tc.ID = fmt.Sprintf("call_%d", time.Now().UnixNano())
+	}
+	if tc.Type == "" {
+		tc.Type = "function"
+	}
+	if tc.FuncCall.Name == "" {
+		tc.FuncCall.Name = "unknown"
+	}
+	return tc
+}
+
+const toolLoopGuardThreshold = 3
+
+type toolLoopGuardState struct {
+	lastKey string
+	count   int
+}
+
+func (g *toolLoopGuardState) Reset() {
+	g.lastKey = ""
+	g.count = 0
+}
+
+func (g *toolLoopGuardState) shouldStop(calls []models.ToolCall) bool {
+	key := toolBatchKey(calls)
+	if key == "" {
+		g.Reset()
+		return false
+	}
+	if key == g.lastKey {
+		g.count++
+	} else {
+		g.lastKey = key
+		g.count = 1
+	}
+	return g.count >= toolLoopGuardThreshold
+}
+
+func toolBatchKey(calls []models.ToolCall) string {
+	if len(calls) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(calls))
+	for _, tc := range calls {
+		args := tc.FuncCall.Args
+		// Missing/invalid arguments are often identical across retries; they
+		// still count as a loop when the same tool name repeats.
+		if _, err := convertJSONToMapStringString(args); err != nil {
+			args = "<invalid>"
+		}
+		parts = append(parts, tc.FuncCall.Name+"|"+args)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "||")
 }
 
 // executeSingleToolCall executes the first (and only) tool call found in the message at msgIdx.
@@ -2018,6 +2114,7 @@ func executeSingleToolCall(msgIdx int) {
 		showToast("edit", "multiple tool calls not supported for direct execution")
 		return
 	}
+	msg.ToolCalls[0] = ensureToolCallShape(msg.ToolCalls[0])
 	executeOneToolCall(msg.ToolCalls[0])
 	cleanChatBody()
 	refreshChatDisplay()
