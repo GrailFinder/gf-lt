@@ -274,7 +274,8 @@ var (
 	shell commands run in the directory gf-lt was launched from (shown in the prompt),
 	independently of FilePickerDir
 	[yellow]cd <dir>[white]: change the shell's working directory (bare cd or cd ~ goes home)
-	[yellow]@match->Tab[white]: file completion with relative paths (recursive, depth 3, max 50 files)
+	[yellow]@<match>->Tab[white]: complete a file path in the input box and the shell prompt
+	(Type it at the start of the text or after a space; returns paths relative to FilePickerDir for the chat input and to the shell dir for the prompt. Up to 20 matches over 3 levels, best match first.)
 
 === status line ===
 %s
@@ -575,14 +576,11 @@ func initTUI() {
 		if event.Key() == tcell.KeyRune {
 			shellHistoryPos = -1
 		}
-		// Handle Tab key for @ file completion
+		// Handle Tab key for @ file completion. The token is resolved from the
+		// text itself, so Tab outside one (or on an email address) does
+		// nothing instead of completing something the user did not ask for.
 		if event.Key() == tcell.KeyTab && shellMode {
-			currentText := shellInput.GetText()
-			atIndex := strings.LastIndex(currentText, "@")
-			if atIndex >= 0 {
-				filter := currentText[atIndex+1:]
-				showShellFileCompletionPopup(filter)
-			}
+			showShellFileCompletionPopup()
 			return nil
 		}
 		return event
@@ -1662,14 +1660,8 @@ func initTUI() {
 			return nil
 		}
 		if event.Key() == tcell.KeyTab && !shellMode {
-			currentF := app.GetFocus()
-			if currentF == textArea {
-				currentText := textArea.GetText()
-				atIndex := strings.LastIndex(currentText, "@")
-				if atIndex >= 0 {
-					filter := currentText[atIndex+1:]
-					showTextAreaFileCompletionPopup(filter)
-				}
+			if app.GetFocus() == textArea {
+				showTextAreaFileCompletionPopup()
 			}
 			return nil
 		}

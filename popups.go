@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"gf-lt/models"
+	"path"
 	"slices"
 	"strings"
 
@@ -311,109 +313,148 @@ func showBotRoleSelectionPopup() {
 	app.SetFocus(roleListWidget)
 }
 
-func showShellFileCompletionPopup(filter string) {
+// completionTarget is the widget a file completion is applied to. Each input
+// widget differs only in how the current text and cursor are read and how the
+// completed text is written back, so that is all this hides.
+type completionTarget struct {
+	// name is used to build the popup's page name, so the two inputs can have
+	// a popup open at the same time without clobbering each other.
+	name string
+	// read returns the current text and the cursor's byte offset in it.
+	read func() (text string, cursor int)
+	// write replaces the text with the completed one.
+	write func(text string)
+	// refocus puts focus back where it was when the popup closes.
+	refocus func()
+}
+
+// textAreaTarget completes into the chat input box. The tview TextArea records
+// the cursor as a selection, so GetSelection reports the byte offset; with no
+// selection its start and end are both the cursor.
+func textAreaTarget() completionTarget {
+	return completionTarget{
+		name: "textAreaFileCompletion",
+		read: func() (string, int) {
+			text := textArea.GetText()
+			_, _, end := textArea.GetSelection()
+			return text, min(end, len(text))
+		},
+		write: func(text string) {
+			textArea.Replace(0, textArea.GetTextLength(), text)
+		},
+		refocus: func() { app.SetFocus(textArea) },
+	}
+}
+
+// shellInputTarget completes into the shell prompt. InputField exposes no
+// cursor position, so completion there happens at the end of the line.
+func shellInputTarget() completionTarget {
+	return completionTarget{
+		name: "shellFileCompletion",
+		read: func() (string, int) {
+			text := shellInput.GetText()
+			return text, len(text)
+		},
+		write:   func(text string) { shellInput.SetText(text) },
+		refocus: func() { app.SetFocus(shellInput) },
+	}
+}
+
+// showFileCompletion offers the files matching the "@..." token at the cursor
+// in the target widget's text.
+//
+// A single match is inserted straight away: a popup you have to confirm with a
+// key is noise when there is nothing to choose. Otherwise the matches are shown
+// in a list, with the containing directory as the secondary text so two entries
+// with the same basename can still be told apart.
+func showFileCompletion(baseDir string, t completionTarget) {
+	text, cursor := t.read()
+	_, filter, ok := completionFilter(text, cursor)
+	if !ok {
+		return
+	}
+	if baseDir == "" {
+		baseDir = "."
+	}
+	matches := scanFiles(baseDir, filter)
+	if len(matches) == 0 {
+		return
+	}
+	// Re-read the widget when the choice is accepted rather than reusing the
+	// snapshot taken when the popup opened: the text can change in between.
+	apply := func(c fileCompletion) {
+		curText, curCursor := t.read()
+		newText, _ := applyCompletion(curText, curCursor, c)
+		t.write(newText)
+	}
+	if len(matches) == 1 {
+		apply(matches[0])
+		return
+	}
+	if pages == nil || app == nil {
+		// No TUI to show a list in (unit tests, CLI mode): take the best match
+		// rather than dropping the completion on the floor.
+		apply(matches[0])
+		return
+	}
+	pageName := t.name + "Popup"
+	// What was typed is shown in the title so the list reads as a filter over
+	// the typed token rather than as an unrelated menu.
+	widget := tview.NewList().
+		SetSecondaryTextColor(tcell.ColorGray).
+		SetSelectedBackgroundColor(tcell.ColorGray)
+	widget.SetTitle(fmt.Sprintf("file completion (@%s)", filter)).SetBorder(true)
+	for _, c := range matches {
+		// The name is what distinguishes entries at a glance; the directory
+		// disambiguates the same name in two folders, so only show it when
+		// there is one.
+		label := path.Base(c.Path)
+		if c.Dir {
+			label += "/"
+		}
+		dir := path.Dir(c.Path)
+		if dir == "." {
+			dir = ""
+		}
+		widget.AddItem(label, dir, 0, nil)
+	}
+	widget.SetSelectedFunc(func(index int, mainText, secondaryText string, shortcut rune) {
+		if index < 0 || index >= len(matches) {
+			return
+		}
+		apply(matches[index])
+		pages.RemovePage(pageName)
+		t.refocus()
+	})
+	widget.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyEscape ||
+			(event.Key() == tcell.KeyRune && event.Rune() == 'x') {
+			pages.RemovePage(pageName)
+			t.refocus()
+			return nil
+		}
+		return event
+	})
+	// Each entry takes two rows: its name, then the directory it is in. Grow
+	// the box to fit the entries so a handful of matches is not lost in a
+	// 20-row frame, plus the two border rows, capped to what fits on screen.
+	height := min(2*len(matches)+2, 20)
+	pages.AddPage(pageName, modal(widget, 60, height), true, true)
+	app.SetFocus(widget)
+}
+
+// showShellFileCompletionPopup completes a path reference in the shell prompt.
+func showShellFileCompletionPopup() {
 	baseDir := shellDir
 	if baseDir == "" {
 		baseDir = cfg.FilePickerDir
 	}
-	if baseDir == "" {
-		baseDir = "."
-	}
-	complMatches := scanFiles(baseDir, filter)
-	if len(complMatches) == 0 {
-		return
-	}
-	if len(complMatches) == 1 {
-		currentText := shellInput.GetText()
-		atIdx := strings.LastIndex(currentText, "@")
-		if atIdx >= 0 {
-			before := currentText[:atIdx]
-			shellInput.SetText(before + complMatches[0])
-		}
-		return
-	}
-	widget := tview.NewList().ShowSecondaryText(false).
-		SetSelectedBackgroundColor(tcell.ColorGray)
-	widget.SetTitle("file completion").SetBorder(true)
-	for _, m := range complMatches {
-		widget.AddItem(m, "", 0, nil)
-	}
-	widget.SetSelectedFunc(func(index int, mainText string, secondaryText string, shortcut rune) {
-		currentText := shellInput.GetText()
-		atIdx := strings.LastIndex(currentText, "@")
-		if atIdx >= 0 {
-			before := currentText[:atIdx]
-			shellInput.SetText(before + mainText)
-		}
-		pages.RemovePage("shellFileCompletionPopup")
-		app.SetFocus(shellInput)
-	})
-	widget.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyEscape {
-			pages.RemovePage("shellFileCompletionPopup")
-			app.SetFocus(shellInput)
-			return nil
-		}
-		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
-			pages.RemovePage("shellFileCompletionPopup")
-			app.SetFocus(shellInput)
-			return nil
-		}
-		return event
-	})
-	pages.AddPage("shellFileCompletionPopup", modal(widget, 80, 20), true, true)
-	app.SetFocus(widget)
+	showFileCompletion(baseDir, shellInputTarget())
 }
 
-func showTextAreaFileCompletionPopup(filter string) {
-	baseDir := cfg.FilePickerDir
-	if baseDir == "" {
-		baseDir = "."
-	}
-	complMatches := scanFiles(baseDir, filter)
-	if len(complMatches) == 0 {
-		return
-	}
-	if len(complMatches) == 1 {
-		currentText := textArea.GetText()
-		atIdx := strings.LastIndex(currentText, "@")
-		if atIdx >= 0 {
-			before := currentText[:atIdx]
-			textArea.SetText(before+complMatches[0], true)
-		}
-		return
-	}
-	widget := tview.NewList().ShowSecondaryText(false).
-		SetSelectedBackgroundColor(tcell.ColorGray)
-	widget.SetTitle("file completion").SetBorder(true)
-	for _, m := range complMatches {
-		widget.AddItem(m, "", 0, nil)
-	}
-	widget.SetSelectedFunc(func(index int, mainText string, secondaryText string, shortcut rune) {
-		currentText := textArea.GetText()
-		atIdx := strings.LastIndex(currentText, "@")
-		if atIdx >= 0 {
-			before := currentText[:atIdx]
-			textArea.SetText(before+mainText, true)
-		}
-		pages.RemovePage("textAreaFileCompletionPopup")
-		app.SetFocus(textArea)
-	})
-	widget.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyEscape {
-			pages.RemovePage("textAreaFileCompletionPopup")
-			app.SetFocus(textArea)
-			return nil
-		}
-		if event.Key() == tcell.KeyRune && event.Rune() == 'x' {
-			pages.RemovePage("textAreaFileCompletionPopup")
-			app.SetFocus(textArea)
-			return nil
-		}
-		return event
-	})
-	pages.AddPage("textAreaFileCompletionPopup", modal(widget, 80, 20), true, true)
-	app.SetFocus(widget)
+// showTextAreaFileCompletionPopup completes a path reference in the chat input.
+func showTextAreaFileCompletionPopup() {
+	showFileCompletion(cfg.FilePickerDir, textAreaTarget())
 }
 
 func updateWidgetColors(theme *tview.Theme) {

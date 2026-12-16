@@ -1401,16 +1401,150 @@ func searchPrev() {
 
 // == tab completion ==
 
-func scanFiles(dir, filter string) []string {
-	const maxDepth = 3
-	const maxFiles = 50
-	var files []string
-	var scanRecursive func(currentDir string, currentDepth int, relPath string)
-	scanRecursive = func(currentDir string, currentDepth int, relPath string) {
-		if len(files) >= maxFiles {
-			return
+// Completion of "@path" file references in the input box and the shell input.
+//
+// The rules a user notices, in order:
+//   - "@" starts a token only at the start of the text or after whitespace: an
+//     email address or a mention inside a word is prose, not a path reference,
+//     so the popup never pops up there.
+//   - the popup lists basename-prefix and fuzzy hits from the whole tree, not
+//     just paths that start with what was typed, so "@main" finds "cmd/main.go".
+//   - a match is inserted as a quoted token when the path contains a separator
+//     character, so a file called "my file.png" does not split into two words.
+//   - the token is looked up at the cursor as well as at the end of the text,
+//     so completing in the middle of a message works.
+
+// completionMaxEntries caps how many directory entries a completion scan
+// collects, and completionDepth how deep below the base directory it goes.
+const (
+	completionMaxEntries = 200
+	completionDepth      = 3
+)
+
+// completionMaxResults caps how many matches survive scoring and ranking.
+const completionMaxResults = 20
+
+// fileCompletion is one entry the popup can offer.
+type fileCompletion struct {
+	// Path is the path relative to the scanned base directory.
+	Path string
+	// Dir is true for directories, which are completed slash-terminated so
+	// the user can keep typing into them.
+	Dir bool
+	// Score is the sort key: higher is a better match.
+	Score int
+}
+
+// insertion is the text that replaces the "@prefix" token when the entry is
+// accepted: the path, quoted when it needs to be, and a trailing space after a
+// file so the next word can be typed straight away. Directories are left
+// without the space and slash-terminated, so they can be completed into.
+//
+// The "@" itself is not restored: it is only a trigger, so the input ends up
+// with the path the command or message actually needs. That also keeps an
+// inserted path from being taken for a known_to tag if the tag is set to "@".
+func (c fileCompletion) insertion() string {
+	p := c.Path
+	if c.Dir {
+		p += "/"
+	}
+	// Quote before deciding about the space: the slash belongs inside the
+	// quotes, exactly as a shell would take it, so a directory with a space in
+	// its name can still be completed into.
+	insert := quoteCompletionPath(p)
+	if !c.Dir {
+		insert += " "
+	}
+	return insert
+}
+
+// quoteCompletionPath wraps a completed path in double quotes when it contains
+// a character that would otherwise end the token, so that a path with a space in
+// it stays one token instead of two.
+func quoteCompletionPath(path string) string {
+	if strings.ContainsAny(path, " \t") {
+		return `"` + path + `"`
+	}
+	return path
+}
+
+// completionFilter returns where the "@..." token at the cursor starts and the
+// part of it the user has typed so far, which is what gets matched against the
+// tree and then replaced on accept.
+//
+// An "@" only starts a token at the beginning of the text or right after a
+// boundary, so an email address or a mention inside a word is left alone. A
+// quoted token ("my fi) may contain spaces and stays one token, the same way
+// the shell keeps a quoted path together.
+//
+// ok is false when the cursor is not in a completion token.
+func completionFilter(text string, cursor int) (start int, filter string, ok bool) {
+	if cursor < 0 || cursor > len(text) {
+		return 0, "", false
+	}
+	before := text[:cursor]
+	// A quoted token can hold spaces, so it has to be recognised before the
+	// search for the boundary that ends an unquoted one.
+	if strings.Count(before, `"`)%2 == 1 {
+		if q := strings.LastIndexByte(before, '"'); q > 0 && before[q-1] == '@' {
+			if at := q - 1; at == 0 || isCompletionBoundary(before[at-1]) {
+				return at, before[q+1:], true
+			}
 		}
-		if currentDepth > maxDepth {
+	}
+	// Otherwise the token is whatever follows the last boundary.
+	from := 0
+	for i := cursor - 1; i >= 0; i-- {
+		if isCompletionBoundary(before[i]) {
+			from = i + 1
+			break
+		}
+	}
+	token := before[from:]
+	if !strings.HasPrefix(token, "@") {
+		return 0, "", false
+	}
+	return from, token[1:], true
+}
+
+// isCompletionBoundary reports whether b ends the token before it: whitespace,
+// a quote, or one of the wrappers people put a path reference inside.
+func isCompletionBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '(', '[', '{', '<', '`', '"':
+		return true
+	}
+	return false
+}
+
+// applyCompletion replaces the "@prefix" token in text with the accepted entry,
+// quoted when needed. It returns the new text and where the cursor ends up: after
+// the inserted token, plus a space for a file so the user can keep typing.
+func applyCompletion(text string, cursor int, c fileCompletion) (string, int) {
+	start, _, ok := completionFilter(text, cursor)
+	if !ok {
+		return text, cursor
+	}
+	insert := c.insertion()
+	out := text[:start] + insert + text[cursor:]
+	return out, start + len(insert)
+}
+
+// scanFiles collects the files and directories below dir that match the
+// what-the-user-typed filter, best matches first.
+//
+// Directories are included (slash-terminated) so a half-typed path can be
+// walked one level at a time, as a shell would. The scan is bounded by
+// completionDepth and completionMaxEntries so it cannot stall on a large tree.
+func scanFiles(dir, filter string) []fileCompletion {
+	if dir == "" {
+		dir = "."
+	}
+	filter = strings.ToLower(filter)
+	var all []fileCompletion
+	var walk func(currentDir, relPath string, depth int)
+	walk = func(currentDir, relPath string, depth int) {
+		if len(all) >= completionMaxEntries || depth > completionDepth {
 			return
 		}
 		entries, err := os.ReadDir(currentDir)
@@ -1418,30 +1552,109 @@ func scanFiles(dir, filter string) []string {
 			return
 		}
 		for _, entry := range entries {
-			if len(files) >= maxFiles {
+			if len(all) >= completionMaxEntries {
 				return
 			}
 			name := entry.Name()
 			if strings.HasPrefix(name, ".") {
 				continue
 			}
-			fullPath := name
+			rel := name
 			if relPath != "" {
-				fullPath = relPath + "/" + name
+				rel = relPath + "/" + name
 			}
+			all = append(all, fileCompletion{Path: rel, Dir: entry.IsDir()})
 			if entry.IsDir() {
-				// Recursively scan subdirectories
-				scanRecursive(filepath.Join(currentDir, name), currentDepth+1, fullPath)
-				continue
-			}
-			// Check if file matches filter
-			if filter == "" || strings.HasPrefix(strings.ToLower(fullPath), strings.ToLower(filter)) {
-				files = append(files, fullPath)
+				walk(filepath.Join(currentDir, name), rel, depth+1)
 			}
 		}
 	}
-	scanRecursive(dir, 0, "")
-	return files
+	walk(dir, "", 0)
+	matches := make([]fileCompletion, 0, len(all))
+	for _, c := range all {
+		score := scoreCompletion(c, filter)
+		if score <= 0 {
+			continue
+		}
+		c.Score = score
+		matches = append(matches, c)
+	}
+	slices.SortFunc(matches, func(a, b fileCompletion) int {
+		if c := b.Score - a.Score; c != 0 {
+			return c
+		}
+		// Shallower first, then shorter, then alphabetical: within a score
+		// band the entry closest to the base directory is the likelier one.
+		if c := strings.Count(a.Path, "/") - strings.Count(b.Path, "/"); c != 0 {
+			return c
+		}
+		if c := len(a.Path) - len(b.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	if len(matches) > completionMaxResults {
+		matches = matches[:completionMaxResults]
+	}
+	return matches
+}
+
+// scoreCompletion ranks one entry against the typed filter. It returns 0 when
+// the entry does not match at all.
+//
+// Basename hits rank above matches that only occur deeper in the path, and
+// directories get a bonus while the filter is still being typed so a
+// half-written path leads somewhere instead of filling up with leaf files.
+func scoreCompletion(c fileCompletion, filter string) int {
+	name := strings.ToLower(path.Base(c.Path))
+	full := strings.ToLower(c.Path)
+	score := 0
+	switch {
+	case filter == "":
+		score = 1
+	case name == filter:
+		score = 100
+	case strings.HasPrefix(name, filter):
+		score = 80
+	case strings.Contains(name, filter):
+		score = 50
+	case strings.Contains(full, filter):
+		score = 30
+	default:
+		// Last resort: a fuzzy subsequence match, the way editors offer
+		// "srch" for "searchFiles.go". Only worth trying while the filter is
+		// short enough to stay specific.
+		if len(filter) >= 2 && len(filter) <= 8 && isSubsequence(filter, full) {
+			score = 10
+		}
+	}
+	if score == 0 {
+		return 0
+	}
+	if c.Dir {
+		score += 10
+	}
+	return score
+}
+
+// isSubsequence reports whether every rune of needle appears in haystack in
+// order. Both are expected lowercased by the caller. Comparison is by rune so
+// a filter with a non-ASCII character matches the same way an ASCII one does.
+func isSubsequence(needle, haystack string) bool {
+	need := []rune(needle)
+	if len(need) == 0 {
+		return true
+	}
+	i := 0
+	for _, r := range haystack {
+		if r == need[i] {
+			i++
+			if i == len(need) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // models logic that is too complex for models package

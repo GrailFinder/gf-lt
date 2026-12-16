@@ -125,6 +125,8 @@ ReasoningEffort = "medium"
 PlaywrightEnabled = false
 PlaywrightDebug = false # when true opens in gui mode (headless=false)
 FSAllowOutOfRoot = true
+# notifications
+UseNotifySend = false
 # mcp
 # [MCPServers.myserver]
 # url = "http://localhost:8099/mcp"
