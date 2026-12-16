@@ -211,6 +211,15 @@ them) — the logger does not write to stdout, so in CLI mode watch the file, e.
 #### AutoScrollEnabled (`true`)
 - Whether to automatically scroll chat window while llm streams its repsonse.
 
+#### AutoCompact (`true`)
+- Automatic context compaction, enabled by default in every mode (TUI, CLI, mission). Before a request is sent, if the estimated context reaches `CompactThresholdPercent` of the model window, older messages are summarized by the LLM into one system message and replaced in the history. Leading system messages (card/mission prompt) are preserved, and the cut never splits a tool call from its result. Set to `false` to disable.
+
+#### CompactThresholdPercent (`90`)
+- Percentage of the model's context window at which automatic compaction triggers (1-100).
+
+#### CompactKeepTokens (`0`)
+- Token budget of the most recent history kept unsummarized. `0` derives it from the context window (about 20%); set an explicit value to override.
+
 ### RAG (Retrieval Augmented Generation) Settings
 
 #### EmbedURL (`"http://localhost:8082/v1/embeddings"`)

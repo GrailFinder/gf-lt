@@ -42,20 +42,19 @@ var (
 	shellHistoryPos   int = -1
 	thinkingCollapsed     = false
 
-	toolModeShown            atomic.Bool
-	statusLineTempl          = "help (F12) | chat: [orange:-:b]%s[-:-:-] (F1) | [%s:-:b]tool use[-:-:-] (ctrl+k) | model: [%s:-:b]%s[-:-:-] (ctrl+l) | [%s:-:b]skip LLM resp[-:-:-] (F10) | API: [orange:-:b]%s[-:-:-] (ctrl+v)\nwriting as: [orange:-:b]%s[-:-:-] (ctrl+q) | bot will write as [orange:-:b]%s[-:-:-] (ctrl+x)"
-	focusSwitcher            = map[tview.Primitive]tview.Primitive{}
-	app                      *tview.Application
-	cliCardPath              string
-	cliContinue              bool
-	cliMsg                   string
-	mcpManager               *mcp.Manager
-	missionResumeFile        string
-	missionAgentCard         string
-	missionIssueID           string
-	missionCheckpoint        string
-	missionSummarizeFailures int // track consecutive summarization failures
-	cliExitCode              int
+	toolModeShown     atomic.Bool
+	statusLineTempl   = "help (F12) | chat: [orange:-:b]%s[-:-:-] (F1) | [%s:-:b]tool use[-:-:-] (ctrl+k) | model: [%s:-:b]%s[-:-:-] (ctrl+l) | [%s:-:b]skip LLM resp[-:-:-] (F10) | API: [orange:-:b]%s[-:-:-] (ctrl+v)\nwriting as: [orange:-:b]%s[-:-:-] (ctrl+q) | bot will write as [orange:-:b]%s[-:-:-] (ctrl+x)"
+	focusSwitcher     = map[tview.Primitive]tview.Primitive{}
+	app               *tview.Application
+	cliCardPath       string
+	cliContinue       bool
+	cliMsg            string
+	mcpManager        *mcp.Manager
+	missionResumeFile string
+	missionAgentCard  string
+	missionIssueID    string
+	missionCheckpoint string
+	cliExitCode       int
 )
 
 func main() {
@@ -128,6 +127,10 @@ func main() {
 		}
 	}
 	tools.InitTools(cfg, logger, store)
+	tools.SetTokenFunc(func() string {
+		choseChunkParser()
+		return chunkParser.GetToken()
+	})
 	if cfg.ToolUse && len(cfg.MCPServers) > 0 {
 		mcpManager = mcp.NewManager(cfg, logger)
 		if err := mcpManager.ConnectAll(context.Background()); err != nil {
@@ -650,7 +653,7 @@ func missionMessageLoop(m *mission.Mission, checkpointPath string, startTime tim
 		UserMsg: "Proceed with the issue. What is your next step?",
 	}
 	var emptyRespRetries int
-	missionSummarizeFailures = 0 // reset at mission start
+	resetCompactFailures() // reset at mission start
 	for {
 		select {
 		case <-cliRespDone:
@@ -696,20 +699,14 @@ func missionMessageLoop(m *mission.Mission, checkpointPath string, startTime tim
 				missionComplete(m, checkpointPath, mission.StatusFailed, startTime)
 				return
 			}
-			// Context window management — compact if > 90% saturation
-			summarizeAndCompact()
-			// If summarization failed repeatedly and context is saturated, abort
-			if missionSummarizeFailures >= 3 {
-				maxCtx := getMaxContextTokens()
-				if maxCtx == 0 {
-					maxCtx = 16384
-				}
-				if float64(getContextTokens())/float64(maxCtx) >= 0.9 {
-					m.Log("Context window saturated and summarization failed 3x, aborting mission")
-					m.Status = mission.StatusFailed
-					missionComplete(m, checkpointPath, mission.StatusFailed, startTime)
-					return
-				}
+			// Context window management — chatRound compacts automatically
+			// before the next request. Abort if summarization failed 3x while
+			// the context is still saturated.
+			if compactFailures >= 3 && getContextTokens() >= compactThresholdTokens(getMaxContextTokens()) {
+				m.Log("Context window saturated and summarization failed 3x, aborting mission")
+				m.Status = mission.StatusFailed
+				missionComplete(m, checkpointPath, mission.StatusFailed, startTime)
+				return
 			}
 			// Continue conversation - ask for next action. chatRound's FormMsg
 			// appends the user message; don't add it to chatBody here as well.
@@ -724,41 +721,6 @@ func missionMessageLoop(m *mission.Mission, checkpointPath string, startTime tim
 			return
 		}
 	}
-}
-
-func summarizeAndCompact() {
-	contextTokens := getContextTokens()
-	maxCtx := getMaxContextTokens()
-	if maxCtx == 0 {
-		maxCtx = 16384
-	}
-	if contextTokens == 0 || float64(contextTokens)/float64(maxCtx) < 0.9 {
-		return
-	}
-	messages := chatBody.Messages
-	if len(messages) < 20 {
-		return
-	}
-	keep := 15
-	split := len(messages) - keep
-	if split < 3 {
-		return
-	}
-	toSummarize := messages[:split]
-	toKeep := messages[split:]
-	summary, err := tools.SummarizeChat(toSummarize)
-	if err != nil || strings.TrimSpace(summary) == "" {
-		missionSummarizeFailures++
-		logger.Warn("context summarization failed, continuing without compression", "error", err, "consecutive_failures", missionSummarizeFailures)
-		return
-	}
-	missionSummarizeFailures = 0 // reset on success
-	summaryMsg := models.RoleMsg{
-		Role:    "system",
-		Content: fmt.Sprintf("[Context summary of previous conversation]\n%s", summary),
-	}
-	chatBody.Messages = append([]models.RoleMsg{summaryMsg}, toKeep...)
-	logger.Info("context compressed", "summarized", split, "messages_kept", keep, "summary_len", len(summary))
 }
 
 func isLastAssistantMsgEmpty() bool {

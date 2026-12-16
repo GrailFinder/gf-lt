@@ -38,6 +38,14 @@ APIRetryBaseDelayMs = 2000    # first retry delay; doubles each retry (2s, 4s, 8
 APIRetryMaxDelayMs = 60000    # cap on any single delay; 0 = no cap
 AutoScrollEnabled = true
 AutoCleanToolCallsFromCtx = false
+# Automatic context compaction: when the estimated context reaches
+# CompactThresholdPercent of the model window, older messages are summarized
+# into a single system message before the next request. AutoCompact unset means
+# true. CompactKeepTokens is the recent tail budget kept unsummarized; 0 derives
+# it from the context window (about 20%).
+AutoCompact = true
+CompactThresholdPercent = 90
+CompactKeepTokens = 0
 # Automatic date/time markers in the conversation: "off" (default), "before",
 # or "after" each user/assistant message. A marker is a separate tool-role
 # message, stored in history and shown in the transcript. Toggle at runtime

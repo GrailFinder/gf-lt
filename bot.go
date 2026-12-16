@@ -1394,6 +1394,7 @@ func chatRound(r *models.ChatRoundReq) error {
 	}()
 	// check that there is a model set to use if is not local
 	choseChunkParser()
+	maybeAutoCompact()
 	reader, err := chunkParser.FormMsg(r.UserMsg, r.Role, r.Resume)
 	if reader == nil || err != nil {
 		logger.Error("empty reader from msgs", "role", r.Role, "error", err)

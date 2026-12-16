@@ -160,6 +160,14 @@ type Config struct {
 	SysDir               string `toml:"SysDir"`
 	ChunkLimit           uint32 `toml:"ChunkLimit"`
 	AutoScrollEnabled    bool   `toml:"AutoScrollEnabled"`
+	// Automatic context compaction. When the estimated context reaches
+	// CompactThresholdPercent of the model window, old messages are summarized
+	// and replaced by a compact summary before the next request. AutoCompact nil
+	// means true. CompactKeepTokens is the tail token budget kept unsummarized;
+	// 0 derives it from the context window (about 20%).
+	AutoCompact             *bool `toml:"AutoCompact"`
+	CompactThresholdPercent int   `toml:"CompactThresholdPercent"`
+	CompactKeepTokens       int   `toml:"CompactKeepTokens"`
 	// Automatic retry on transient API failures (429, 408, 409, 5xx and
 	// network errors). Retries use exponential backoff unless the server sends
 	// Retry-After / Retry-After-Ms. Nil means the default; set APIMaxRetries to
@@ -531,6 +539,15 @@ func (c *Config) ShouldStoreThinking() bool {
 		return true
 	}
 	return *c.StoreThinking
+}
+
+// ShouldAutoCompact reports whether automatic context compaction is enabled.
+// Unset in config means true.
+func (c *Config) ShouldAutoCompact() bool {
+	if c.AutoCompact == nil {
+		return true
+	}
+	return *c.AutoCompact
 }
 
 // Defaults for the chat API retry policy (mirrors pi's agent-level retry

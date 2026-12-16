@@ -259,7 +259,7 @@ User/Agent                  chatRoundChan           chatRound()           LLM AP
 
 The conversation grows unbounded. Each round adds 3-5 messages (user prompt → assistant → tool call → tool response). For a 200-tool-call mission, that's 1000+ messages, easily exceeding context limits.
 
-**Implementation**: `summarizeAndCompact()` at `main.go:656` is called after each response in the mission loop (line 610). When context usage exceeds 90% saturation (estimated via `getContextTokens`), it calls `SummarizeChat()` in `tools/mission_tools.go` which compresses the oldest messages using the LLM. If summarization fails 3 consecutive times with >90% saturation, the mission aborts.
+**Implementation**: `maybeAutoCompact()` in `compact.go` runs at the start of every `chatRound` (all modes: TUI, CLI, mission). When the estimated context reaches `CompactThresholdPercent` (default 90%) of the model window, it keeps the most recent tail up to `CompactKeepTokens` (default ~20% of the window), preserves leading system prompts, calls `SummarizeChat()`/`compactSummarizer` on the older messages, and replaces them with a system summary message. It cuts at user-message boundaries and never separates a tool result from its assistant tool call. If summarization fails 3 consecutive times while still saturated, the mission loop aborts the mission; interactive modes log the failure and continue.
 
 ## Error Handling
 
@@ -335,7 +335,7 @@ The conversation grows unbounded. Each round adds 3-5 messages (user prompt → 
 - **Multi-tool-call support**: `sendMsgToLLM()` accumulates tool calls by index across streaming chunks via `toolCallAcc` map. On stream completion, `lastCompletedToolCalls` is populated and `handleBatchToolCalls()` executes all calls.
 - **Tool call flow**: For `/v1/chat` endpoints, tool calls come through structured `tool_calls` in streaming chunks (`chunk.ToolCalls`). `respTextNoThink` is empty for pure tool-call responses. Legacy `findCall()` handles `/completion` endpoint with `__tool_call__` regex.
 - **Mission mode loop**: `missionMessageLoop()` sends initial prompt, waits on `cliRespDone`, checks `PMGuidanceNeeded` flag (set during tool execution when tool call count hits interval), then checks `create_pr` success, failure threshold, and context window before injecting "Continue working..." prompt. PM check placed before success check so guidance fires before mission exits.
-- **Context window management**: `summarizeAndCompact()` compresses oldest messages when context exceeds 90% saturation. On 3 consecutive compression failures, aborts mission.
+- **Context window management**: `maybeAutoCompact()` (`compact.go`) compresses older messages when context reaches 90% saturation (configurable), preserving leading system prompts and recent tail tokens. On 3 consecutive compression failures while still saturated, aborts mission.
 - **Mission tools advertised to LLM**: `MissionBaseTools` in `tools/mission_tools.go` defines proper typed tools for `move_issue`, `create_pr`, `pm_consult`, and `add_issue_comment`. These are appended to the API request's `tools` array in `llm.go` whenever `MissionToolsEnabled` is true. `create_issue` is always included via `BaseTools`.
 - **Branch auto-detection**: `getCurrentBranch()` in `createPRTool` runs `git rev-parse --abbrev-ref HEAD` against the project path and persists the branch name to the issue struct.
 - **Quoted argument parsing**: `runCmd` uses `tokenize()` (quote-aware) instead of `strings.Fields`, so git commands with quoted messages like `git commit -m "fix: msg"` parse correctly.
@@ -407,7 +407,7 @@ Default agent card bundled with gf-lt.
 ### P0: Context Window Management
 **Status: DONE**.
 **Impact**: Missions would fail silently on long runs without this.
-**Implementation**: `summarizeAndCompact()` in `main.go` compresses oldest messages via LLM when context exceeds 90% saturation. Called after each response in the mission loop. Aborts on 3 consecutive compression failures with >90% saturation.
+**Implementation**: `maybeAutoCompact()` in `compact.go` compresses older messages via LLM when context reaches `CompactThresholdPercent` (default 90%) of the model window. Runs automatically before every request (including mission tool-call continuations). Aborts mission on 3 consecutive compression failures while still saturated.
 
 ### P1: Structured PM Agent Sysprompt
 **Status: DONE**.

@@ -926,17 +926,7 @@ func getContextTokens() int {
 	if chatBody == nil || chatBody.Messages == nil {
 		return 0
 	}
-	total := 0
-	messages := chatBody.Messages
-	for i := range messages {
-		msg := &messages[i]
-		if msg.Stats != nil && msg.Stats.Tokens > 0 {
-			total += msg.Stats.Tokens
-		} else if msg.GetText() != "" {
-			total += len(msg.GetText()) / 4
-		}
-	}
-	return total
+	return estimateMessagesTokens(chatBody.Messages)
 }
 
 const deepseekContext = 128000
