@@ -212,3 +212,44 @@ func TestEnsureToolCallShape(t *testing.T) {
 		t.Fatalf("Name = %q, want unknown", tc.FuncCall.Name)
 	}
 }
+
+func TestSanitizeFixesInvalidRoleAndDemotesOrphanTool(t *testing.T) {
+	oldCfg := cfg
+	t.Cleanup(func() { cfg = oldCfg })
+	cfg = &config.Config{UserRole: "user", AssistantRole: "CodingAssistant", ToolRole: "tool"}
+
+	msgs := []models.RoleMsg{
+		{Role: "system", Content: "sys"},
+		{Role: "\")`. An `", Content: "\")`. An `:\n"},
+		{Role: "tool", Content: "result", ToolCallID: "call_1"},
+		{Role: "CodingAssistant", Content: "ok"},
+	}
+	out := sanitizeToolMessagesForAPI(msgs)
+	if out[1].Role != "user" {
+		t.Fatalf("invalid role was not fixed: %q", out[1].Role)
+	}
+	if out[2].Role != "user" || out[2].ToolCallID != "" {
+		t.Fatalf("orphan tool result was not demoted: %+v", out[2])
+	}
+	if out[3].Role != "CodingAssistant" {
+		t.Fatalf("valid custom role was changed: %q", out[3].Role)
+	}
+}
+
+func TestKnownToTagIgnoresProseAtTokens(t *testing.T) {
+	oldCfg := cfg
+	oldMap := chatMap
+	oldActive := activeChatName
+	t.Cleanup(func() { cfg, chatMap, activeChatName = oldCfg, oldMap, oldActive })
+	cfg = &config.Config{CharSpecificContextEnabled: true, CharSpecificContextTag: "@"}
+	chatMap = map[string]*models.Chat{}
+	activeChatName = ""
+
+	text := "Token matching: an `@` only starts a token at the start (` `, `\"`), and an open quote (`@\"my fi`) keeps spaces; `mail@example.com` and `see@a.txt` no longer fire."
+	if got := parseKnownToTag(text); len(got) != 0 {
+		t.Fatalf("prose @ tokens parsed as known_to: %v", got)
+	}
+	if got := parseKnownToTag("Secret @Alice,Bob@ message"); len(got) != 2 {
+		t.Fatalf("valid tag failed: %v", got)
+	}
+}

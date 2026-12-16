@@ -217,7 +217,11 @@ var (
 )
 
 // parseKnownToTag extracts known_to list from content using configured tag.
-// Returns cleaned content and list of character names.
+// The tag is written as `@Alice,Bob@`. A match only counts as a tag when every
+// comma-separated item is a single bare name: normal prose contains an `@` of
+// its own (emails, code, inline paths) and a lazy `(.*?)@` grabbed everything
+// between the first two at-signs, which turned any text that quoted `@` into a
+// garbage known_to list and could poison the message role on send.
 func parseKnownToTag(content string) []string {
 	if cfg == nil || !cfg.CharSpecificContextEnabled {
 		return nil
@@ -233,29 +237,94 @@ func parseKnownToTag(content string) []string {
 	if len(matches) == 0 {
 		return nil
 	}
+	validRoles := knownChatRoles()
+	// Only enforce the role list when the current chat's card actually names
+	// some characters (tests and some custom cards leave Characters empty).
+	var knownCard bool
+	if chat, ok := chatMap[activeChatName]; ok {
+		if card, ok := sysMap[chat.Agent]; ok && len(card.Characters) > 0 {
+			knownCard = true
+		}
+	}
 	// There may be multiple tags; we combine all.
 	var knownTo []string
 	for _, match := range matches {
 		if len(match) < 2 {
 			continue
 		}
-		// Remove the entire matched tag from content
 		list := strings.TrimSpace(match[1])
 		if list == "" {
 			continue
 		}
-		strings.SplitSeq(list, ",")
-		// parts := strings.Split(list, ",")
-		// for _, p := range parts {
-		for p := range strings.SplitSeq(list, ",") {
+		var items []string
+		valid := true
+		for _, p := range strings.Split(list, ",") {
 			p = strings.TrimSpace(p)
-			if p != "" {
-				knownTo = append(knownTo, p)
+			if p == "" || len(p) > 64 || !validRoleName(p) {
+				valid = false
+				break
+			}
+			if knownCard && len(validRoles) > 0 && !validRoles[p] {
+				valid = false
+				break
+			}
+			items = append(items, p)
+		}
+		if !valid {
+			continue
+		}
+		knownTo = append(knownTo, items...)
+	}
+	if len(knownTo) == 0 {
+		return nil
+	}
+	return knownTo
+}
+
+func validRoleName(name string) bool {
+	if name == "" {
+		return false
+	}
+	// A role is a bare identifier: letters/digits plus _ or -. Anything with
+	// whitespace or punctuation is prose that happened to sit between two
+	// at-signs in a message, not a known_to list.
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// knownChatRoles returns the set of roles this chat can actually address: the
+// API roles plus the configured character card's characters. A tag naming a
+// word that is not a role is prose, not a private-message marker.
+func knownChatRoles() map[string]bool {
+	roles := map[string]bool{"system": true, "user": true, "assistant": true, "tool": true}
+	if cfg != nil {
+		for _, r := range []string{cfg.UserRole, cfg.AssistantRole, cfg.ToolRole, cfg.WriteNextMsgAs} {
+			if r != "" {
+				roles[r] = true
 			}
 		}
 	}
-	// Also remove any leftover trailing "__" that might be orphaned? Not needed.
-	return knownTo
+	chat, ok := chatMap[activeChatName]
+	if !ok {
+		return roles
+	}
+	card, ok := sysMap[chat.Agent]
+	if !ok {
+		return roles
+	}
+	for _, name := range card.Characters {
+		if name != "" {
+			roles[name] = true
+		}
+	}
+	return roles
 }
 
 // processMessageTag processes a message for known_to tag and sets KnownTo field.
@@ -378,25 +447,32 @@ func sanitizeToolMessagesForAPI(messages []models.RoleMsg) []models.RoleMsg {
 	// Collect every tool call id announced by an assistant message.
 	known := make(map[string]bool, len(messages))
 	for i := range messages {
+		// A tool call only counts as announced by a valid assistant message
+		// with a clean role: if an earlier tag/popup bug corrupted a role,
+		// the following tool result was left unpaired and the API rejected
+		// the whole request with a 400.
 		for _, tc := range messages[i].ToolCalls {
-			if tc.ID != "" {
+			if tc.ID != "" && isValidChatRole(messages[i].Role) {
 				known[tc.ID] = true
 			}
 		}
-		if messages[i].ToolCall != nil && messages[i].ToolCall.ID != "" {
+		if messages[i].ToolCall != nil && messages[i].ToolCall.ID != "" && isValidChatRole(messages[i].Role) {
 			known[messages[i].ToolCall.ID] = true
 		}
 	}
 	out := make([]models.RoleMsg, 0, len(messages))
 	for i := range messages {
 		m := messages[i]
+		if !isValidChatRole(m.Role) {
+			logger.Warn("sanitizing message with invalid role", "role", m.Role)
+			m.Role = "user"
+		}
 		// Make sure assistant tool calls always carry an id.
 		if len(m.ToolCalls) > 0 {
 			for j := range m.ToolCalls {
 				if m.ToolCalls[j].ID == "" {
 					m.ToolCalls[j].ID = fmt.Sprintf("call_%d_%d", time.Now().UnixMilli(), j)
 				}
-				known[m.ToolCalls[j].ID] = true
 			}
 		}
 		if m.Role == "tool" && (m.ToolCallID == "" || !known[m.ToolCallID]) {
@@ -416,6 +492,28 @@ func sanitizeToolMessagesForAPI(messages []models.RoleMsg) []models.RoleMsg {
 		out = append(out, m)
 	}
 	return out
+}
+
+// isValidChatRole reports whether role is one the chat API accepts. Custom
+// cards may add character roles, but they must be bare single-word names:
+// a tag split (e.g. from a known_to parse over prose containing @) can leave
+// a role like '")`. An `' and the next request fails with a 400.
+func isValidChatRole(role string) bool {
+	if role == "" {
+		return false
+	}
+	if role == "system" || role == "user" || role == "assistant" || role == "tool" || role == cfg.AssistantRole || role == cfg.ToolRole || role == cfg.UserRole {
+		return true
+	}
+	for _, r := range role {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // GetLogLevel returns the current log level as a string
