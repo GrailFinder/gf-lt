@@ -3162,6 +3162,8 @@ func summarizeAndStartNewChat() {
 		return
 	}
 	showToast("info", "Summarizing chat history...")
+	toolRunningMode.Store(true)
+	defer toolRunningMode.Store(false)
 	arg := map[string]string{
 		"chat": chatToText(chatBody.Messages, false),
 	}

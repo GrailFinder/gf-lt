@@ -1182,6 +1182,10 @@ func initTUI() {
 			colorText()
 		}
 		if event.Key() == tcell.KeyRune && event.Rune() == '3' && event.Modifiers()&tcell.ModAlt != 0 {
+			if botRespMode.Load() || toolRunningMode.Load() {
+				showToast("error", "cannot summarize while busy")
+				return nil
+			}
 			go summarizeAndStartNewChat()
 			return nil
 		}
