@@ -2053,7 +2053,7 @@ func executeOneToolCall(tc models.ToolCall) {
 		// Every assistant tool_call needs a matching tool response or the
 		// next API request has an unpaired call and the model cannot recover.
 		toolMsg := fmt.Sprintf("[tool_error: invalid_args] failed to parse %s arguments: %s\nhint: arguments must be a complete JSON object matching the tool schema; retry with valid JSON", tc.FuncCall.Name, err)
-		outputHandler.Writef("\n[yellow::i][tool: %s...][-:-:-]\nargs: %s\n%s", tc.FuncCall.Name, tc.FuncCall.Args, toolMsg)
+		outputHandler.Writef("\n%s\n%s", formatToolCallLine(tc.FuncCall.Name, tc.FuncCall.Args, "red"), formatToolOutputBlock(toolMsg))
 		appendToolResponseMsg(tc, models.RoleMsg{
 			Role:    cfg.ToolRole,
 			Content: toolMsg,
@@ -2062,7 +2062,7 @@ func executeOneToolCall(tc models.ToolCall) {
 	}
 	// Command policy (veto/confirm) is enforced inside the bash tool itself,
 	// so there is no check to repeat here - see tools/dangerous.go.
-	outputHandler.Writef("\n[yellow::i][tool: %s...][-:-:-]\nargs: %s", tc.FuncCall.Name, tc.FuncCall.Args)
+	outputHandler.Writef("\n%s", formatToolCallLine(tc.FuncCall.Name, tc.FuncCall.Args, "yellow"))
 	toolRunningMode.Store(true)
 	resp, toolErr := tools.CallToolWithAgent(tc.FuncCall.Name, args)
 	toolRunningMode.Store(false)
@@ -2201,8 +2201,7 @@ func executeOneToolCall(tc models.ToolCall) {
 			})
 		}
 	}
-	outputHandler.Writef("%s[-:-:b](%d) <%s>: [-:-:-]\n%s\n",
-		"\n\n", len(chatBody.Messages), cfg.ToolRole, toolResponseMsg.GetText())
+	outputHandler.Writef("\n%s\n", formatToolOutputBlock(toolResponseMsg.GetText()))
 	appendToolResponseMsg(tc, toolResponseMsg)
 }
 
@@ -2467,7 +2466,7 @@ func findCall(msg, toolCall string) bool {
 	// so there is no check to repeat here - see tools/dangerous.go.
 	// Show tool call progress indicator before execution
 	argsJSON, _ := json.Marshal(fc.Args)
-	outputHandler.Writef("\n[yellow::i][tool: %s...][-:-:-]\nargs: %s", fc.Name, string(argsJSON))
+	outputHandler.Writef("\n%s", formatToolCallLine(fc.Name, string(argsJSON), "yellow"))
 	toolRunningMode.Store(true)
 	resp, toolErr := tools.CallToolWithAgent(fc.Name, fc.Args)
 	if toolErr != nil {
@@ -2571,8 +2570,7 @@ func findCall(msg, toolCall string) bool {
 			}
 		}
 	}
-	outputHandler.Writef("%s[-:-:b](%d) <%s>: [-:-:-]\n%s\n",
-		"\n\n", len(chatBody.Messages), cfg.ToolRole, toolResponseMsg.GetText())
+	outputHandler.Writef("\n%s\n", formatToolOutputBlock(toolResponseMsg.GetText()))
 	chatBody.Messages = append(chatBody.Messages, toolResponseMsg)
 	// Clear the stored tool call ID after using it
 	lastToolCall.ID = ""
@@ -2633,44 +2631,93 @@ func chatToTextSlice(messages []models.RoleMsg, showSys bool) []string {
 		flush()
 		return result
 	}
-	// Expanded mode - show all tool calls and responses in full detail
-	resp := make([]string, len(messages))
+	// Expanded mode - show tool calls as compact Maki-style rows, with each
+	// matching tool response rendered under its call instead of as a separate
+	// role message with raw JSON arguments and ids.
+	responses := map[string]models.RoleMsg{}
+	callIDs := map[string]bool{}
 	for i := range messages {
-		icon := fmt.Sprintf("[-:-:b](%d) <%s>:[-:-:-]", i, messages[i].Role)
-		if messages[i].Role == cfg.AssistantRole && messages[i].ToolCall != nil && messages[i].ToolCall.ID != "" {
-			toolName := messages[i].ToolCall.FuncCall.Name
-			resp[i] = strings.ReplaceAll(
-				fmt.Sprintf(
-					"%s\n%s\n[yellow::i][tool call: %s][-:-:-]\nargs: %s\nid: %s\n",
-					icon, messages[i].GetText(), toolName, messages[i].ToolCall.FuncCall.Args, messages[i].ToolCall.ID),
-				"\n\n", "\n")
-			continue
+		m := &messages[i]
+		if (m.Role == cfg.ToolRole || m.Role == "tool") && !m.IsShellCommand && m.ToolCallID != "" {
+			responses[m.ToolCallID] = *m
 		}
-		if len(messages[i].ToolCalls) > 0 {
-			var lines []string
-			for _, tc := range messages[i].ToolCalls {
+		if m.Role == cfg.AssistantRole {
+			if m.ToolCall != nil && m.ToolCall.ID != "" {
+				callIDs[m.ToolCall.ID] = true
+			}
+			for _, tc := range m.ToolCalls {
 				if tc.ID != "" {
-					lines = append(lines, fmt.Sprintf("[yellow::i][tool call: %s][-:-:-]\nargs: %s\nid: %s", tc.FuncCall.Name, tc.FuncCall.Args, tc.ID))
-				} else {
-					lines = append(lines, fmt.Sprintf("[yellow::i][tool call: %s][-:-:-]\nargs: %s", tc.FuncCall.Name, tc.FuncCall.Args))
+					callIDs[tc.ID] = true
 				}
 			}
-			allToolInfo := strings.Join(lines, "\n")
-			resp[i] = strings.ReplaceAll(
-				fmt.Sprintf(
-					"%s\n%s\n%s\n",
-					icon, messages[i].GetText(), allToolInfo),
-				"\n\n", "\n")
+		}
+	}
+	resp := make([]string, len(messages))
+	for i := range messages {
+		m := &messages[i]
+		icon := fmt.Sprintf("[-:-:b](%d) <%s>:[-:-:-]", i, m.Role)
+		hasCalls := m.ToolCall != nil || len(m.ToolCalls) > 0
+		if m.Role == cfg.AssistantRole && hasCalls {
+			var parts []string
+			if text := strings.TrimSpace(m.GetText()); text != "" {
+				parts = append(parts, icon+"\n"+text)
+			}
+			appendCall := func(tc models.ToolCall) {
+				if tc.FuncCall.Name == "" && tc.FuncCall.Args == "" {
+					return
+				}
+				color := "green"
+				paired := false
+				var out string
+				if tc.ID != "" {
+					if r, ok := responses[tc.ID]; ok {
+						paired = true
+						out = r.GetText()
+						if toolOutputIsError(out) {
+							color = "red"
+						}
+					}
+				}
+				parts = append(parts, formatToolCallLine(tc.FuncCall.Name, tc.FuncCall.Args, color))
+				if paired {
+					parts = append(parts, formatToolOutputBlock(out))
+				}
+			}
+			if m.ToolCall != nil {
+				appendCall(*m.ToolCall)
+			}
+			for _, tc := range m.ToolCalls {
+				appendCall(tc)
+			}
+			if len(parts) == 0 {
+				resp[i] = MsgToText(i, m)
+			} else {
+				resp[i] = strings.Join(parts, "\n")
+			}
 			continue
 		}
-		if messages[i].Role == cfg.ToolRole || messages[i].Role == "tool" {
-			resp[i] = MsgToText(i, &messages[i])
+		if m.Role == cfg.ToolRole || m.Role == "tool" {
+			if !m.IsShellCommand && m.ToolCallID != "" && callIDs[m.ToolCallID] {
+				// Already rendered under its tool call above.
+				resp[i] = ""
+				continue
+			}
+			if !m.IsShellCommand {
+				color := "green"
+				if toolOutputIsError(m.GetText()) {
+					color = "red"
+				}
+				resp[i] = fmt.Sprintf("[%s]●[-:-:-] [turquoise::b]%s>[-:-:-]\n%s",
+					color, tview.Escape(cfg.ToolRole), formatToolOutputBlock(m.GetText()))
+				continue
+			}
+			resp[i] = MsgToText(i, m)
 			continue
 		}
-		if !showSys && messages[i].Role == "system" {
+		if !showSys && m.Role == "system" {
 			continue
 		}
-		resp[i] = MsgToText(i, &messages[i])
+		resp[i] = MsgToText(i, m)
 	}
 	return resp
 }
@@ -2713,35 +2760,31 @@ func recordToolCallPreview(preview *toolChainPreview, m *models.RoleMsg) {
 
 func formatToolChainSummary(count int, preview toolChainPreview) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[yellow::i][~~%d tool calls and responses~~ (press Ctrl+T to show)][-:-:-]", count)
-
-	var details []string
+	fmt.Fprintf(&b, "[yellow::i]~~%d tool calls and responses~~[-:-:-] [gray](Ctrl+T to show)[-]", count)
 	if preview.hasCall {
 		name := preview.name
 		if name == "" {
 			name = "(unknown)"
 		}
-		details = append(details, "last tool: "+tview.Escape(name))
-		args := preview.args
-		if args == "" {
-			args = "(none)"
-			details = append(details, "args: "+args)
-		} else {
-			details = append(details, "args: "+previewText(args, 40))
+		b.WriteString("\n  ")
+		b.WriteString(formatToolCallLine(name, preview.args, "green"))
+		if preview.hasOutput {
+			out := strings.TrimSpace(preview.output)
+			if out == "" {
+				b.WriteString("\n  [gray]│[-:-:-] (empty)")
+			} else {
+				b.WriteString("\n  [gray]│[-:-:-] ")
+				b.WriteString(previewText(out, 80))
+			}
 		}
-	}
-	if preview.hasOutput {
+	} else if preview.hasOutput {
 		out := strings.TrimSpace(preview.output)
 		if out == "" {
-			details = append(details, "output: (empty)")
+			b.WriteString("\n  [gray]│[-:-:-] (empty)")
 		} else {
-			details = append(details, "output: "+previewText(out, 80))
+			b.WriteString("\n  [gray]│[-:-:-] ")
+			b.WriteString(previewText(out, 80))
 		}
-	}
-	if len(details) > 0 {
-		b.WriteString("\n[gray]")
-		b.WriteString(strings.Join(details, " | "))
-		b.WriteString("[-:-:-]")
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -2761,9 +2804,106 @@ func previewText(text string, limit int) string {
 	return tview.Escape(text)
 }
 
+// toolArgsSummary turns a tool's raw JSON arguments into the compact summary
+// shown next to its name (e.g. the bash command text rather than a JSON blob).
+func toolArgsSummary(argsJSON string) string {
+	argsJSON = strings.TrimSpace(argsJSON)
+	if argsJSON == "" || argsJSON == "{}" {
+		return ""
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(argsJSON), &raw); err != nil {
+		return previewText(argsJSON, 100)
+	}
+	if cmd, ok := raw["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+		return previewText(cmd, 100)
+	}
+	if len(raw) == 1 {
+		for _, v := range raw {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return previewText(s, 100)
+			}
+		}
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		var value string
+		switch v := raw[k].(type) {
+		case string:
+			value = v
+		default:
+			b, err := json.Marshal(v)
+			if err != nil {
+				value = fmt.Sprintf("%v", v)
+			} else {
+				value = string(b)
+			}
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		parts = append(parts, k+"="+value)
+	}
+	return previewText(strings.Join(parts, " "), 120)
+}
+
+// formatToolCallLine renders one tool call as a single clean row:
+// a status dot, the tool name, and a compact argument summary.
+func formatToolCallLine(name, argsJSON, markerColor string) string {
+	if name == "" {
+		name = "tool"
+	}
+	line := fmt.Sprintf("[%s]●[-:-:-] [turquoise::b]%s>[-:-:-]", markerColor, tview.Escape(name))
+	if summary := toolArgsSummary(argsJSON); summary != "" {
+		line += " " + summary
+	}
+	return line
+}
+
+func toolOutputIsError(content string) bool {
+	lower := strings.ToLower(strings.TrimSpace(content))
+	return strings.HasPrefix(lower, "[tool_error") ||
+		strings.HasPrefix(lower, "error:") ||
+		strings.HasPrefix(lower, "tool error")
+}
+
+// formatToolOutputBlock renders tool output under its call with a quiet gutter.
+func formatToolOutputBlock(content string) string {
+	content = strings.TrimRight(content, "\n")
+	if strings.TrimSpace(content) == "" {
+		return "  [gray]│ (empty)[-:-:-]"
+	}
+	lines := strings.Split(content, "\n")
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("  [gray]│[-:-:-]")
+		if line != "" {
+			b.WriteByte(' ')
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
 func chatToText(messages []models.RoleMsg, showSys bool) string {
 	s := chatToTextSlice(messages, showSys)
-	text := strings.Join(s, "\n")
+	parts := make([]string, 0, len(s))
+	for _, part := range s {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	text := strings.Join(parts, "\n")
 	text = strings.ReplaceAll(text, "</think>", "</think>\n")
 	// Collapse thinking blocks if enabled
 	if thinkingCollapsed {
