@@ -43,10 +43,14 @@ func (d dummyStore) ListChats() ([]models.Chat, error)                     { ret
 func (d dummyStore) GetChatByID(id uint32) (*models.Chat, error)           { return nil, nil }
 func (d dummyStore) GetChatByChar(char string) ([]models.Chat, error)      { return nil, nil }
 func (d dummyStore) GetLastChat() (*models.Chat, error)                    { return nil, nil }
+func (d dummyStore) GetLastChatByCwd(cwd string) (*models.Chat, error)     { return nil, nil }
 func (d dummyStore) GetLastChatByAgent(agent string) (*models.Chat, error) { return nil, nil }
-func (d dummyStore) UpsertChat(chat *models.Chat) (*models.Chat, error)    { return chat, nil }
-func (d dummyStore) RemoveChat(id uint32) error                            { return nil }
-func (d dummyStore) ChatGetMaxID() (uint32, error)                         { return 0, nil }
+func (d dummyStore) GetLastChatByAgentAndCwd(agent, cwd string) (*models.Chat, error) {
+	return nil, nil
+}
+func (d dummyStore) UpsertChat(chat *models.Chat) (*models.Chat, error) { return chat, nil }
+func (d dummyStore) RemoveChat(id uint32) error                         { return nil }
+func (d dummyStore) ChatGetMaxID() (uint32, error)                      { return 0, nil }
 
 // Memories methods
 func (d dummyStore) Memorise(m *models.Memory) (*models.Memory, error) { return m, nil }

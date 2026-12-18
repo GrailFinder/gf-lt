@@ -229,7 +229,7 @@ func runCLIMode() {
 	}
 	if cliContinue {
 		if cliCardPath != "" {
-			history, err := loadChatByCardID(currentCardID, cfg.AssistantRole)
+			history, err := loadChatByCardIDInDir(currentCardID, cfg.AssistantRole, currentWorkDir())
 			if err != nil {
 				fmt.Printf("No previous chat found for %s, starting new chat\n", cfg.AssistantRole)
 				startNewCLIChat()

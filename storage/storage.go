@@ -29,7 +29,9 @@ type ChatHistory interface {
 	GetChatByID(id uint32) (*models.Chat, error)
 	GetChatByChar(char string) ([]models.Chat, error)
 	GetLastChat() (*models.Chat, error)
+	GetLastChatByCwd(cwd string) (*models.Chat, error)
 	GetLastChatByAgent(agent string) (*models.Chat, error)
+	GetLastChatByAgentAndCwd(agent, cwd string) (*models.Chat, error)
 	UpsertChat(chat *models.Chat) (*models.Chat, error)
 	RemoveChat(id uint32) error
 	ChatGetMaxID() (uint32, error)
@@ -64,10 +66,24 @@ func (p ProviderSQL) GetLastChat() (*models.Chat, error) {
 	return &resp, err
 }
 
+func (p ProviderSQL) GetLastChatByCwd(cwd string) (*models.Chat, error) {
+	resp := models.Chat{}
+	query := "SELECT * FROM chats WHERE cwd=$1 ORDER BY updated_at DESC LIMIT 1"
+	err := p.db.Get(&resp, query, cwd)
+	return &resp, err
+}
+
 func (p ProviderSQL) GetLastChatByAgent(agent string) (*models.Chat, error) {
 	resp := models.Chat{}
 	query := "SELECT * FROM chats WHERE agent=$1 ORDER BY updated_at DESC LIMIT 1"
 	err := p.db.Get(&resp, query, agent)
+	return &resp, err
+}
+
+func (p ProviderSQL) GetLastChatByAgentAndCwd(agent, cwd string) (*models.Chat, error) {
+	resp := models.Chat{}
+	query := "SELECT * FROM chats WHERE agent=$1 AND cwd=$2 ORDER BY updated_at DESC LIMIT 1"
+	err := p.db.Get(&resp, query, agent, cwd)
 	return &resp, err
 }
 

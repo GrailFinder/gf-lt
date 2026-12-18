@@ -220,7 +220,19 @@ func loadAgentsLastChat(agent string) ([]models.RoleMsg, error) {
 }
 
 func loadChatByCardID(cardID, role string) ([]models.RoleMsg, error) {
-	chat, err := store.GetLastChatByAgent(cardID)
+	return loadChatByCardIDInDir(cardID, role, "")
+}
+
+// loadChatByCardIDInDir returns the newest chat for cardID started in cwd.
+// When cwd is empty the directory filter is skipped (legacy behaviour).
+func loadChatByCardIDInDir(cardID, role, cwd string) ([]models.RoleMsg, error) {
+	var chat *models.Chat
+	var err error
+	if cwd == "" {
+		chat, err = store.GetLastChatByAgent(cardID)
+	} else {
+		chat, err = store.GetLastChatByAgentAndCwd(cardID, cwd)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -239,8 +251,14 @@ func loadChatByCardID(cardID, role string) ([]models.RoleMsg, error) {
 }
 
 func loadOldChatOrGetNew() []models.RoleMsg {
-	// find last chat
-	chat, err := store.GetLastChat()
+	// find last chat started in the current directory
+	var chat *models.Chat
+	var err error
+	if cwd := currentWorkDir(); cwd != "" {
+		chat, err = store.GetLastChatByCwd(cwd)
+	} else {
+		chat, err = store.GetLastChat()
+	}
 	if err != nil {
 		logger.Warn("failed to load history chat", "error", err)
 		maxID, err := store.ChatGetMaxID()

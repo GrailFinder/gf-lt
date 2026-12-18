@@ -200,6 +200,64 @@ func TestChatHistory(t *testing.T) {
 	}
 }
 
+func TestLastChatFiltersByCwd(t *testing.T) {
+	db, err := sqlx.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open SQLite in-memory database: %v", err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+		CREATE TABLE chats (
+	    id INTEGER PRIMARY KEY AUTOINCREMENT,
+	    name TEXT NOT NULL,
+	    msgs TEXT NOT NULL,
+	    agent TEXT NOT NULL,
+	    cwd TEXT NOT NULL DEFAULT '',
+	    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);`)
+	if err != nil {
+		t.Fatalf("Failed to create chat table: %v", err)
+	}
+	provider := ProviderSQL{db: db}
+	base := time.Now()
+	chats := []*models.Chat{
+		{ID: 1, Name: "a-old", Msgs: "[]", Agent: "agent-a", Cwd: "/tmp/dir-a", CreatedAt: base, UpdatedAt: base},
+		{ID: 2, Name: "b-old", Msgs: "[]", Agent: "agent-b", Cwd: "/tmp/dir-a", CreatedAt: base, UpdatedAt: base.Add(time.Minute)},
+		{ID: 3, Name: "a-new", Msgs: "[]", Agent: "agent-a", Cwd: "/tmp/dir-a", CreatedAt: base, UpdatedAt: base.Add(2 * time.Minute)},
+		{ID: 4, Name: "a-other", Msgs: "[]", Agent: "agent-a", Cwd: "/tmp/dir-b", CreatedAt: base, UpdatedAt: base.Add(3 * time.Minute)},
+	}
+	for _, c := range chats {
+		if _, err := provider.UpsertChat(c); err != nil {
+			t.Fatalf("Failed to upsert chat %q: %v", c.Name, err)
+		}
+	}
+	got, err := provider.GetLastChatByAgentAndCwd("agent-a", "/tmp/dir-a")
+	if err != nil {
+		t.Fatalf("GetLastChatByAgentAndCwd: %v", err)
+	}
+	if got.Name != "a-new" {
+		t.Errorf("GetLastChatByAgentAndCwd = %q, want a-new", got.Name)
+	}
+	if _, err := provider.GetLastChatByAgentAndCwd("agent-a", "/tmp/empty"); err == nil {
+		t.Error("GetLastChatByAgentAndCwd should fail for a dir with no chats")
+	}
+	got, err = provider.GetLastChatByCwd("/tmp/dir-a")
+	if err != nil {
+		t.Fatalf("GetLastChatByCwd: %v", err)
+	}
+	if got.Name != "a-new" {
+		t.Errorf("GetLastChatByCwd = %q, want a-new", got.Name)
+	}
+	got, err = provider.GetLastChatByCwd("/tmp/dir-b")
+	if err != nil {
+		t.Fatalf("GetLastChatByCwd(dir-b): %v", err)
+	}
+	if got.Name != "a-other" {
+		t.Errorf("GetLastChatByCwd(dir-b) = %q, want a-other", got.Name)
+	}
+}
+
 // Migrations are re-executed on every start, so opening the same database twice
 // must not fail: 006_add_chat_cwd uses ALTER TABLE ... ADD COLUMN, which SQLite
 // cannot spell idempotently.

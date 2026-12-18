@@ -2745,14 +2745,19 @@ func addNewChat(chatName string) {
 func applyCharCard(cc *models.CharCard, loadHistory bool) {
 	cfg.AssistantRole = cc.Role
 	currentCardID = cc.ID
-	history, err := loadChatByCardID(cc.ID, cc.Role)
-	if err != nil || !loadHistory {
-		// too much action for err != nil; loadAgentsLastChat needs to be split up
+	var history []models.RoleMsg
+	var err error
+	if loadHistory {
+		history, err = loadChatByCardIDInDir(cc.ID, cc.Role, currentWorkDir())
+	}
+	if !loadHistory || err != nil {
 		history = []models.RoleMsg{
 			{Role: "system", Content: cc.SysPrompt},
 			{Role: cfg.AssistantRole, Content: cc.FirstMsg},
 		}
-		logger.Warn("failed to load last agent chat;", "agent", cc.Role, "err", err, "new_history", history)
+		if loadHistory {
+			logger.Warn("failed to load last agent chat in current dir; starting new chat", "agent", cc.Role, "dir", currentWorkDir(), "err", err)
+		}
 		addNewChat("")
 	}
 	chatBody.Messages = history
