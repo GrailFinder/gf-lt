@@ -79,6 +79,54 @@ func TestResizeTextAreaKeepsOffsetWhenClamped(t *testing.T) {
 	}
 }
 
+// TestStatusLineResizesToContent verifies the status line only takes the rows
+// its current text needs: one row in chat mode, two when it has a second line
+// or wraps.
+func TestStatusLineResizesToContent(t *testing.T) {
+	oldFlex, oldStatus, oldVisible := flex, statusLineWidget, positionVisible
+	t.Cleanup(func() {
+		flex, statusLineWidget, positionVisible = oldFlex, oldStatus, oldVisible
+	})
+	positionVisible = true
+	statusLineWidget = tview.NewTextView().SetDynamicColors(true)
+	chatView := tview.NewTextView()
+	flex = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(chatView, 0, 1, false)
+
+	draw := func(width, height int) {
+		screen := tcell.NewSimulationScreen("UTF-8")
+		if err := screen.Init(); err != nil {
+			t.Fatalf("simulation screen: %v", err)
+		}
+		defer screen.Fini()
+		screen.SetSize(width, height)
+		flex.SetRect(0, 0, width, height)
+		flex.Draw(screen)
+	}
+
+	statusLineWidget.SetText("help | chat | API")
+	flex.AddItem(statusLineWidget, statusLineDesiredHeight(), 0, false)
+	draw(80, 30)
+	if _, _, _, h := statusLineWidget.GetRect(); h != 1 {
+		t.Errorf("one-line status height = %d, want 1", h)
+	}
+
+	statusLineWidget.SetText("help | chat | API\nwriting as user | bot will write as assistant")
+	flex.ResizeItem(statusLineWidget, statusLineDesiredHeight(), 0)
+	draw(80, 30)
+	if _, _, _, h := statusLineWidget.GetRect(); h != 2 {
+		t.Errorf("two-line status height = %d, want 2", h)
+	}
+
+	// A long single-line status wraps on a narrow terminal.
+	statusLineWidget.SetText("help | chat | tool use | model | skip LLM resp | API | writing as user | bot will write as assistant")
+	resizeStatusLine(30, 30)
+	draw(30, 30)
+	if _, _, _, h := statusLineWidget.GetRect(); h < 2 {
+		t.Errorf("wrapped status height = %d, want at least 2", h)
+	}
+}
+
 // TestMakeKeyedPage covers the shared wrapper used by the pages that have to
 // explain their keys: the table keeps the space, the bar carries status + keys.
 func TestMakeKeyedPage(t *testing.T) {

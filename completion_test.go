@@ -225,6 +225,29 @@ func TestScanFilesRespectsTheResultCap(t *testing.T) {
 	}
 }
 
+// TestScanFilesCompletesRelativePathPrefix covers "@docs/wri": a filter with a
+// directory part must resolve only that directory, even when an earlier sibling
+// directory would exhaust the global tree-walk entry cap.
+func TestScanFilesCompletesRelativePathPrefix(t *testing.T) {
+	files := make([]string, 0, completionMaxEntries+1)
+	for i := 0; i < completionMaxEntries+1; i++ {
+		files = append(files, filepath.Join("aaa", "f"+strconv.Itoa(i)+".txt"))
+	}
+	files = append(files, "docs/writing_style.md", "docs/readme.md")
+	root := writeTree(t, files...)
+
+	got := pathsOf(scanFiles(root, "docs/wri"))
+	if len(got) == 0 || got[0] != "docs/writing_style.md" {
+		t.Fatalf("scanFiles(docs/wri) = %v, want docs/writing_style.md first", got)
+	}
+	if got := pathsOf(scanFiles(root, "docs/")); len(got) == 0 {
+		t.Fatal("scanFiles(docs/) returned no entries")
+	}
+	if got := pathsOf(scanFiles(root, "missing/wri")); len(got) != 0 {
+		t.Fatalf("scanFiles(missing/wri) = %v, want no matches", got)
+	}
+}
+
 // TestScanFilesMissingDirIsEmpty covers the error path: a directory that does
 // not exist must return no matches, not panic.
 func TestScanFilesMissingDirIsEmpty(t *testing.T) {

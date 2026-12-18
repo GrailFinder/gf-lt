@@ -410,9 +410,7 @@ func showToast(title, message string) {
 				AddItem(notificationWidget, 40, 1, false)
 			// flex.AddItem(bottomFlex, 0, 10, true)
 			flex.AddItem(bottomFlex, bottomFlexSize, 0, true)
-			if positionVisible {
-				flex.AddItem(statusLineWidget, 0, 2, false)
-			}
+			addStatusLineToFlex()
 		})
 	}()
 	toastTimer = time.AfterFunc(3*time.Second, func() {
@@ -423,9 +421,7 @@ func showToast(title, message string) {
 				AddItem(textArea, 0, 1, true).
 				AddItem(notificationWidget, 0, 0, false)
 			flex.AddItem(bottomFlex, bottomFlexSize, 0, true)
-			if positionVisible {
-				flex.AddItem(statusLineWidget, 0, 2, false)
-			}
+			addStatusLineToFlex()
 		})
 	})
 }
@@ -519,6 +515,11 @@ func initTUI() {
 	}()
 	tview.Styles = colorschemes["default"]
 	app = tview.NewApplication()
+	app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
+		w, h := screen.Size()
+		resizeStatusLine(w, h)
+		return false
+	})
 	// Capture terminal size using tcell
 	if screen, err := tcell.NewScreen(); err == nil {
 		if err := screen.Init(); err == nil {
@@ -650,9 +651,7 @@ func initTUI() {
 	flex = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(textView, 0, 40, false).
 		AddItem(bottomFlex, bottomFlexSize, 0, true)
-	if positionVisible {
-		flex.AddItem(statusLineWidget, 0, 2, false)
-	}
+	addStatusLineToFlex()
 	// textView.SetBorder(true).SetTitle("chat")
 	textView.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {
@@ -693,9 +692,7 @@ func initTUI() {
 	flex = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(textView, 0, 40, false).
 		AddItem(bottomFlex, bottomFlexSize, 0, true)
-	if positionVisible {
-		flex.AddItem(statusLineWidget, 0, 2, false)
-	}
+	addStatusLineToFlex()
 	editArea = tview.NewTextArea().
 		SetPlaceholder("Replace msg...")
 	editArea.SetBorder(true).SetTitle("input")

@@ -225,6 +225,81 @@ func updateStatusLine() {
 	}
 	status := makeStatusLine()
 	statusLineWidget.SetText(status)
+	// Height is updated from the main goroutine in BeforeDrawFunc, which also
+	// catches terminal resizes (resizeStatusLine mutates the flex, so it must
+	// not run from background update callers).
+}
+
+// statusLineHeightForWidth returns the number of terminal rows the status line
+// needs at the given width, accounting for tview style tags and word wrapping.
+func statusLineHeightForWidth(text string, width int) int {
+	if width <= 0 {
+		width = 80
+	}
+	lines := len(tview.WordWrap(text, width))
+	if lines < 1 {
+		return 1
+	}
+	return lines
+}
+
+// statusLineWidth returns the best known width for the main chat flex. The
+// flex's own rect can still hold tview's 15x10 default before the first draw,
+// so the terminal width captured at init / refreshed before each draw is used.
+func statusLineWidth() int {
+	if termCols > 0 {
+		return termCols
+	}
+	return 80
+}
+
+// statusLineDesiredHeight computes how many rows the status widget needs.
+func statusLineDesiredHeight() int {
+	if statusLineWidget == nil {
+		return 1
+	}
+	want := statusLineHeightForWidth(statusLineWidget.GetText(false), statusLineWidth())
+	if flex != nil {
+		if _, _, _, fh := flex.GetInnerRect(); fh > 4 && want > fh-4 {
+			want = fh - 4 // never let the status line squeeze out the chat
+		}
+	}
+	if want < 1 {
+		want = 1
+	}
+	return want
+}
+
+// resizeStatusLine updates the status line's fixed height in flex. width and
+// maxHeight are optional (zero = derive from the flex / current term size).
+func resizeStatusLine(width, maxHeight int) {
+	if flex == nil || statusLineWidget == nil {
+		return
+	}
+	if width <= 0 {
+		width = statusLineWidth()
+	}
+	want := statusLineHeightForWidth(statusLineWidget.GetText(false), width)
+	if maxHeight <= 0 {
+		if _, _, _, fh := flex.GetInnerRect(); fh > 0 {
+			maxHeight = fh
+		}
+	}
+	if maxHeight > 4 && want > maxHeight-4 {
+		want = maxHeight - 4
+	}
+	if want < 1 {
+		want = 1
+	}
+	flex.ResizeItem(statusLineWidget, want, 0)
+}
+
+// addStatusLineToFlex appends the status line with its current required height.
+func addStatusLineToFlex() {
+	if !positionVisible || flex == nil || statusLineWidget == nil {
+		return
+	}
+	flex.AddItem(statusLineWidget, statusLineDesiredHeight(), 0, false)
 }
 
 func initSysCards() ([]*models.CharCard, error) {
@@ -940,10 +1015,9 @@ func getContextTokens() int {
 
 const deepseekContext = 128000
 
-// openCodeGoContext is a conservative fallback for OpenCode Go models, whose
-// context window is not exposed by the /models endpoint. Actual windows are
-// usually larger (200K-1M), so this only understates the estimate.
-const openCodeGoContext = 200000
+// openCodeGoContext is the context window used for OpenCode Go models, whose
+// /models endpoint only lists IDs without context metadata.
+const openCodeGoContext = 1_000_000
 
 func getMaxContextTokens() int {
 	if chatBody == nil || chatBody.Model == "" {
@@ -1065,9 +1139,7 @@ func updateFlexLayout() {
 		// was wrong.
 		flex.AddItem(bottomFlex, bottomFlexSize, 0, true)
 	}
-	if positionVisible {
-		flex.AddItem(statusLineWidget, 0, 2, false)
-	}
+	addStatusLineToFlex()
 	// Keep focus on currently focused widget
 	focused := app.GetFocus()
 	switch {
@@ -1539,6 +1611,13 @@ func scanFiles(dir, filter string) []fileCompletion {
 	if dir == "" {
 		dir = "."
 	}
+	// A filter with a slash is a path relative to the base directory (e.g.
+	// "docs/wri"). Resolve that directory directly instead of walking the whole
+	// tree: a large sibling directory could otherwise use up the walk entry cap
+	// before the requested directory is reached.
+	if matches, ok := scanPathPrefix(dir, filter); ok {
+		return matches
+	}
 	filter = strings.ToLower(filter)
 	var all []fileCompletion
 	var walk func(currentDir, relPath string, depth int)
@@ -1578,6 +1657,47 @@ func scanFiles(dir, filter string) []fileCompletion {
 		c.Score = score
 		matches = append(matches, c)
 	}
+	return rankCompletions(matches)
+}
+
+// scanPathPrefix completes a filter that contains a directory part, such as
+// "docs/wri". It reads that directory directly and ranks its entries by the
+// remaining name prefix, so completing a relative path does not depend on the
+// global tree walk reaching that directory before its entry cap fills up.
+// ok is false when the filter has no directory part.
+func scanPathPrefix(dir, filter string) (matches []fileCompletion, ok bool) {
+	slash := strings.LastIndexByte(filter, '/')
+	if slash <= 0 {
+		return nil, false
+	}
+	dirPart := filter[:slash]
+	nameFilter := strings.ToLower(filter[slash+1:])
+	if strings.HasPrefix(dirPart, "/") || dirPart == ".." || strings.HasPrefix(dirPart, "../") {
+		return nil, true
+	}
+	target := filepath.Join(dir, filepath.FromSlash(dirPart))
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return nil, true
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		c := fileCompletion{Path: path.Join(dirPart, name), Dir: entry.IsDir()}
+		score := scoreCompletion(fileCompletion{Path: name, Dir: c.Dir}, nameFilter)
+		if score <= 0 {
+			continue
+		}
+		c.Score = score
+		matches = append(matches, c)
+	}
+	return rankCompletions(matches), true
+}
+
+// rankCompletions sorts matches best-first and applies the result cap.
+func rankCompletions(matches []fileCompletion) []fileCompletion {
 	slices.SortFunc(matches, func(a, b fileCompletion) int {
 		if c := b.Score - a.Score; c != 0 {
 			return c
