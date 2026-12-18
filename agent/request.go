@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -189,7 +190,6 @@ func (ag *AgentClient) LLMRequest(body io.Reader) ([]byte, error) {
 	req.Header.Add("Accept", "application/json")
 	req.Header.Add("Content-Type", "application/json")
 	req.Header.Add("Authorization", "Bearer "+ag.getToken())
-	req.Header.Set("Accept-Encoding", "gzip")
 	if ag.isOpenCodeGo() {
 		session := ag.cfg.OpenCodeGoSession
 		if session == "" {
@@ -210,6 +210,7 @@ func (ag *AgentClient) LLMRequest(body io.Reader) ([]byte, error) {
 		ag.log.Error("failed to read response", "error", err)
 		return nil, err
 	}
+	responseBytes = decodeResponseBody(responseBytes, resp.Header.Get("Content-Encoding"))
 	if resp.StatusCode >= 400 {
 		ag.log.Error("agent LLM request failed", "status", resp.StatusCode, "response", string(responseBytes[:min(len(responseBytes), 1000)]))
 		return responseBytes, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(responseBytes[:min(len(responseBytes), 200)]))
@@ -222,6 +223,26 @@ func (ag *AgentClient) LLMRequest(body io.Reader) ([]byte, error) {
 		return responseBytes, nil
 	}
 	return []byte(text), nil
+}
+
+// decodeResponseBody inflates a gzip-compressed body. net/http handles gzip
+// transparently only when it added Accept-Encoding itself, so a server or proxy
+// that compresses regardless would otherwise leave binary bytes in the result.
+func decodeResponseBody(body []byte, contentEncoding string) []byte {
+	if !strings.EqualFold(strings.TrimSpace(contentEncoding), "gzip") &&
+		!(len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b) {
+		return body
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return body
+	}
+	defer zr.Close()
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		return body
+	}
+	return decoded
 }
 
 // extractTextFromResponse parses common LLM response formats and extracts the text content.

@@ -1100,7 +1100,8 @@ func sendMsgToLLM(body io.Reader) {
 		req.Header.Add("Accept", "application/json")
 		req.Header.Add("Content-Type", "application/json")
 		req.Header.Add("Authorization", "Bearer "+chunkParser.GetToken())
-		req.Header.Set("Accept-Encoding", "gzip")
+		// Do not set Accept-Encoding manually: net/http transparently
+		// decompresses gzip only when it negotiated the encoding itself.
 		if hp, ok := chunkParser.(headerProvider); ok {
 			for name, value := range hp.GetHeaders() {
 				req.Header.Set(name, value)
