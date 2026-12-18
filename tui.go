@@ -1221,8 +1221,12 @@ func initTUI() {
 		// Handle Alt+T to toggle thinking block visibility
 		if event.Key() == tcell.KeyRune && event.Rune() == 't' && event.Modifiers()&tcell.ModAlt != 0 {
 			thinkingCollapsed = !thinkingCollapsed
+			clearLivePanel()
 			textView.SetText(chatToText(chatBody.Messages, cfg.ShowSys))
 			colorText()
+			if cfg.AutoScrollEnabled {
+				textView.ScrollToEnd()
+			}
 			status := "expanded"
 			if thinkingCollapsed {
 				status = "collapsed"

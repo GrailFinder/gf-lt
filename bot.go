@@ -1543,7 +1543,7 @@ func chatRound(r *models.ChatRoundReq) error {
 				nl = "\n"
 			}
 		}
-		if !liveTUI {
+		if !liveTUI || !thinkingCollapsed {
 			outputHandler.Writef("%s[-:-:b](%d) %s[-:-:-]\n", nl, msgIdx, roleToIcon(botPersona))
 		}
 	} else {
@@ -1570,23 +1570,47 @@ func chatRound(r *models.ChatRoundReq) error {
 				chatBody.Messages[msgIdx].Content = respText.String()
 			}
 		}
+		emit := func(part string, thinking bool) {
+			if part == "" {
+				return
+			}
+			appendResp(part)
+			if thinking {
+				thinkingBuffer.WriteString(part)
+				if thinkingCollapsed {
+					setLivePanel(livePanelThinking, thinkingBuffer.String())
+				} else {
+					outputHandler.Write(part)
+					if cfg.AutoScrollEnabled {
+						outputHandler.ScrollToEnd()
+					}
+				}
+				return
+			}
+			visibleLiveText.WriteString(part)
+			if thinkingCollapsed {
+				setLivePanel(livePanelResponse, visibleLiveText.String())
+			} else {
+				outputHandler.Write(part)
+				if cfg.AutoScrollEnabled {
+					outputHandler.ScrollToEnd()
+				}
+			}
+			if allowTTS && cfg.TTS_ENABLED {
+				ttsTextQueued(part)
+			}
+		}
 		for len(chunk) > 0 {
 			if inThinkingBlock {
 				closeTag := "</think>"
 				if idx := strings.Index(chunk, closeTag); idx >= 0 {
 					part := chunk[:idx+len(closeTag)]
-					thinkingBuffer.WriteString(part)
-					appendResp(part)
+					emit(part, true)
 					chunk = chunk[idx+len(closeTag):]
 					inThinkingBlock = false
-					if chunk == "" {
-						setLivePanel(livePanelThinking, thinkingBuffer.String())
-					}
 					continue
 				}
-				thinkingBuffer.WriteString(chunk)
-				appendResp(chunk)
-				setLivePanel(livePanelThinking, thinkingBuffer.String())
+				emit(chunk, true)
 				return
 			}
 			if strings.HasPrefix(chunk, "<think>") {
@@ -1594,12 +1618,7 @@ func chatRound(r *models.ChatRoundReq) error {
 				thinkingBuffer.Reset()
 				continue
 			}
-			visibleLiveText.WriteString(chunk)
-			appendResp(chunk)
-			setLivePanel(livePanelResponse, visibleLiveText.String())
-			if allowTTS && cfg.TTS_ENABLED {
-				ttsTextQueued(chunk)
-			}
+			emit(chunk, false)
 			return
 		}
 	}
