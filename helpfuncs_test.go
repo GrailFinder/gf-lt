@@ -1,11 +1,48 @@
 package main
 
 import (
+	"strings"
 	"testing"
+
+	"gf-lt/config"
+	"gf-lt/models"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
+
+func TestMakeStatusLineHidesCompletionControlsInChatMode(t *testing.T) {
+	origCfg, origBody, origChat := cfg, chatBody, activeChatName
+	defer func() {
+		cfg, chatBody, activeChatName = origCfg, origBody, origChat
+	}()
+	activeChatName = "test"
+	cfg = &config.Config{
+		UserRole:      "user",
+		AssistantRole: "assistant",
+		ToolUse:       true,
+	}
+	chatBody = &models.ChatBody{Model: "test-model"}
+
+	cfg.CurrentAPI = "http://localhost:8080/v1/chat/completions"
+	status := makeStatusLine()
+	for _, hidden := range []string{"skip LLM resp", "writing as", "bot will write as"} {
+		if strings.Contains(status, hidden) {
+			t.Errorf("chat mode status line should not contain %q:\n%s", hidden, status)
+		}
+	}
+	if !strings.Contains(status, "API:") {
+		t.Errorf("chat mode status line missing API field:\n%s", status)
+	}
+
+	cfg.CurrentAPI = "http://localhost:8080/completion"
+	status = makeStatusLine()
+	for _, shown := range []string{"skip LLM resp", "writing as", "bot will write as"} {
+		if !strings.Contains(status, shown) {
+			t.Errorf("completion mode status line should contain %q:\n%s", shown, status)
+		}
+	}
+}
 
 func TestRollReqToRollResultRejectsInvalidMax(t *testing.T) {
 	for _, in := range []string{"/roll 0", "/roll -1", "/roll", "/roll abc"} {

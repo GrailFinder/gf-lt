@@ -487,9 +487,18 @@ func makeStatusLine() string {
 	}
 	// Get model color based on load status for local llama.cpp models
 	modelColor := getModelColor()
+	// Chat-completions endpoints always send custom personas as plain
+	// user/assistant roles, so completion-only controls are hidden there.
+	isCompletionAPI := !strings.Contains(cfg.CurrentAPI, "chat")
+	skipLLMResp := ""
+	completionRoles := ""
+	if isCompletionAPI {
+		skipLLMResp = fmt.Sprintf(" | [%s:-:b]skip LLM resp[-:-:-] (F10)", boolColors[cfg.SkipLLMResp])
+		completionRoles = fmt.Sprintf(statusLineCompletionTempl, persona, botPersona)
+	}
 	statusLine := fmt.Sprintf(statusLineTempl, activeChatName,
-		boolColors[cfg.ToolUse], modelColor, chatBody.Model, boolColors[cfg.SkipLLMResp],
-		cfg.CurrentAPI, persona, botPersona)
+		boolColors[cfg.ToolUse], modelColor, chatBody.Model, skipLLMResp,
+		cfg.CurrentAPI) + completionRoles
 	if cfg.STT_ENABLED {
 		recordingS := fmt.Sprintf(" | [%s:-:b]voice recording[-:-:-] (ctrl+r)",
 			boolColors[isRecording])
@@ -502,7 +511,7 @@ func makeStatusLine() string {
 		statusLine += fmt.Sprintf(" | tts: [orange:-:b]%s[-:-:-] (ctrl+p)", activeTTSPresetName())
 	}
 	// completion endpoint
-	if !strings.Contains(cfg.CurrentAPI, "chat") {
+	if isCompletionAPI {
 		roleInject := fmt.Sprintf(" | [%s:-:b]role injection[-:-:-] (alt+7)", boolColors[injectRole])
 		statusLine += roleInject
 	}
