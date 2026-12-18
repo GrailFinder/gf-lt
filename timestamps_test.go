@@ -123,6 +123,22 @@ func TestOnChatLoadedDropsLegacyTrailingNudgeStamp(t *testing.T) {
 	}
 }
 
+func TestResumeTargetRejectsToolResponse(t *testing.T) {
+	withTimestampTestState(t, TimestampOff)
+	msgs := []models.RoleMsg{
+		{Role: "system", Content: "sys"},
+		{Role: "assistant", Content: "calling"},
+		{Role: "tool", Content: "result"},
+		{Role: "tool", Content: "[2026-11-09 14:33]", IsTimeStamp: true},
+	}
+	if idx, ok := resumeTargetIndex(msgs); ok || idx != 2 {
+		t.Fatalf("resumeTargetIndex(tool response) = (%d, %v), want (2, false)", idx, ok)
+	}
+	if idx, ok := resumeTargetIndex(msgs[:2]); !ok || idx != 1 {
+		t.Fatalf("resumeTargetIndex(assistant) = (%d, %v), want (1, true)", idx, ok)
+	}
+}
+
 func TestLastNonStampIndex(t *testing.T) {
 	msgs := []models.RoleMsg{
 		{Role: "user", Content: "hi"},

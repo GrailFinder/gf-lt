@@ -1452,6 +1452,21 @@ func showSpinnerCLI() {
 	}
 }
 
+// resumeTargetIndex returns the message a Resume round should continue. Tool
+// responses and system messages are not conversational targets: appending
+// model output to a tool result corrupts the transcript.
+func resumeTargetIndex(msgs []models.RoleMsg) (int, bool) {
+	idx := lastNonStampIndex(msgs)
+	if idx < 0 {
+		return -1, false
+	}
+	role := msgs[idx].Role
+	if role == "system" || role == "tool" || (cfg != nil && role == cfg.ToolRole) {
+		return idx, false
+	}
+	return idx, true
+}
+
 func chatRound(r *models.ChatRoundReq) error {
 	// A nudge waits in chatRoundChan behind whatever else is queued; if the user
 	// started talking in the meantime, drop it instead of injecting a proactive
@@ -1548,9 +1563,15 @@ func chatRound(r *models.ChatRoundReq) error {
 		}
 	} else {
 		// Continue the last real message, skipping a trailing "after" marker.
-		msgIdx = lastNonStampIndex(chatBody.Messages)
-		if msgIdx < 0 {
-			logger.Error("resume round has no message to continue")
+		var ok bool
+		msgIdx, ok = resumeTargetIndex(chatBody.Messages)
+		if !ok {
+			if msgIdx < 0 {
+				logger.Error("resume round has no message to continue")
+			} else {
+				logger.Warn("refusing to resume a non-conversational message",
+					"role", chatBody.Messages[msgIdx].Role)
+			}
 			return nil
 		}
 	}

@@ -1634,8 +1634,12 @@ func initTUI() {
 		if event.Key() == tcell.KeyCtrlW {
 			// INFO: continue bot/text message
 			// without new role
-			idx := lastNonStampIndex(chatBody.Messages)
-			if idx < 1 {
+			if botRespMode.Load() || toolRunningMode.Load() {
+				showToast("error", "cannot continue while bot is responding")
+				return nil
+			}
+			idx, ok := resumeTargetIndex(chatBody.Messages)
+			if !ok || idx < 1 {
 				showToast("info", "no message to continue")
 				return nil
 			}
