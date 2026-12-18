@@ -1414,41 +1414,58 @@ func chatWatcher(ctx context.Context) {
 	}
 }
 
-// inpired by https://github.com/rivo/tview/issues/225
-func showSpinner() {
-	if cfg.CLIMode {
-		showSpinnerCLI()
-		return
+// spinnerTitle picks the input box title for the current activity. tool state
+// takes priority because a tool can keep running after the LLM round that
+// requested it has already cleared botRespMode.
+func spinnerTitle(spin, botPersona string, botBusy, toolBusy bool) string {
+	switch {
+	case toolBusy:
+		return spin + " tool"
+	case botBusy:
+		return spin + " " + botPersona + " (F6 to interrupt)"
+	default:
+		return "input"
 	}
-	spinners := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-	var i int
-	botPersona := cfg.AssistantRole
-	if cfg.WriteNextMsgAsCompletionAgent != "" {
-		botPersona = cfg.WriteNextMsgAsCompletionAgent
-	}
-	for botRespMode.Load() || toolRunningMode.Load() {
-		time.Sleep(400 * time.Millisecond)
-		spin := i % len(spinners)
-		app.QueueUpdateDraw(func() {
-			switch {
-			case toolRunningMode.Load():
-				textArea.SetTitle(spinners[spin] + " tool")
-			case botRespMode.Load():
-				textArea.SetTitle(spinners[spin] + " " + botPersona + " (F6 to interrupt)")
-			default:
-				textArea.SetTitle(spinners[spin] + " input")
-			}
-		})
-		i++
-	}
-	app.QueueUpdateDraw(func() {
-		textArea.SetTitle("input")
-	})
 }
 
-func showSpinnerCLI() {
-	for botRespMode.Load() || toolRunningMode.Load() {
-		time.Sleep(400 * time.Millisecond)
+// startSpinner runs one persistent ticker for the lifetime of the TUI. A
+// per-round spinner goroutine could exit in the gap between botRespMode being
+// cleared at the end of an LLM round and toolRunningMode being set when the
+// tool call starts, leaving a long-running tool with the "input" title.
+func startSpinner() {
+	spinners := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	var i int
+	active := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		toolBusy := toolRunningMode.Load()
+		botBusy := botRespMode.Load()
+		if !toolBusy && !botBusy {
+			if active {
+				active = false
+				app.QueueUpdateDraw(func() {
+					textArea.SetTitle("input")
+				})
+			}
+			continue
+		}
+		active = true
+		spin := spinners[i%len(spinners)]
+		i++
+		botPersona := cfg.AssistantRole
+		if cfg.WriteNextMsgAsCompletionAgent != "" {
+			botPersona = cfg.WriteNextMsgAsCompletionAgent
+		}
+		title := spinnerTitle(spin, botPersona, botBusy, toolBusy)
+		app.QueueUpdateDraw(func() {
+			textArea.SetTitle(title)
+		})
 	}
 }
 
@@ -1497,7 +1514,6 @@ func chatRound(r *models.ChatRoundReq) error {
 		appendChatMessage(*r.Inject, false)
 		logger.Debug("injected msg into chatBody", "role", r.Inject.Role, "len", len(r.Inject.Content))
 	}
-	go showSpinner()
 	updateStatusLine()
 	botPersona := cfg.AssistantRole
 	if cfg.WriteNextMsgAsCompletionAgent != "" {

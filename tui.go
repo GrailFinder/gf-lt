@@ -1900,6 +1900,7 @@ func initTUI() {
 	}
 	go startOverlayTicker()
 	go startTAResizeTicker()
+	go startSpinner()
 }
 
 func startOverlayTicker() {

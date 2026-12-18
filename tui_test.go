@@ -416,3 +416,27 @@ func TestAnswerConfirmNeverBlocks(t *testing.T) {
 		t.Fatal("the first answer was not the one delivered")
 	}
 }
+
+// TestSpinnerTitleShowsToolWhileRunning covers the gap where botRespMode has
+// been cleared but a tool is running: the title must be the tool spinner, not
+// "input".
+func TestSpinnerTitleShowsToolWhileRunning(t *testing.T) {
+	cases := []struct {
+		name      string
+		botBusy   bool
+		toolBusy  bool
+		wantTitle string
+	}{
+		{"tool only", false, true, "⠋ tool"},
+		{"bot only", true, false, "⠋ assistant (F6 to interrupt)"},
+		{"both", true, true, "⠋ tool"},
+		{"idle", false, false, "input"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := spinnerTitle("⠋", "assistant", tc.botBusy, tc.toolBusy); got != tc.wantTitle {
+				t.Errorf("spinnerTitle(%v, %v) = %q, want %q", tc.botBusy, tc.toolBusy, got, tc.wantTitle)
+			}
+		})
+	}
+}
