@@ -184,8 +184,8 @@ func styleChatText(text string) string {
 		return id
 	})
 	text = models.ThinkRE.ReplaceAllStringFunc(text, func(match string) string {
-		// Style the code block and store it
-		styled := fmt.Sprintf("[red::i]%s[-:-:-]", match)
+		// Style the think block and store it
+		styled := fmt.Sprintf("[gray::i]%s[-:-:-]", match)
 		thinkBlocks = append(thinkBlocks, styled)
 		// Generate a unique placeholder (e.g., "__THINK_BLOCK_0__")
 		id := fmt.Sprintf(placeholderThink, counterThink)

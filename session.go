@@ -334,15 +334,25 @@ func readFromClipboard() (string, error) {
 	return out.String(), err
 }
 
+// dumpDirPath resolves the request dump directory next to the loaded config,
+// so failed requests do not create a dumps/ folder in whatever project the
+// process happens to be running in.
+func dumpDirPath() string {
+	if cfg != nil && cfg.ConfigDir != "" {
+		return filepath.Join(cfg.ConfigDir, "dumps")
+	}
+	return "dumps"
+}
+
 func dumpRequestToFile(api string, body []byte, token string, statusCode int) {
-	dumpDir := "dumps"
+	dumpDir := dumpDirPath()
 	if err := os.MkdirAll(dumpDir, 0755); err != nil {
 		logger.Warn("failed to create dumps directory", "error", err)
 		return
 	}
 	timestamp := time.Now().Format("20060102_150405")
-	bodyFilename := fmt.Sprintf("%s/request_%s_%d_body.json", dumpDir, timestamp, statusCode)
-	curlFilename := fmt.Sprintf("%s/request_%s_%d.curl", dumpDir, timestamp, statusCode)
+	bodyFilename := filepath.Join(dumpDir, fmt.Sprintf("request_%s_%d_body.json", timestamp, statusCode))
+	curlFilename := filepath.Join(dumpDir, fmt.Sprintf("request_%s_%d.curl", timestamp, statusCode))
 	if err := os.WriteFile(bodyFilename, body, 0644); err != nil {
 		logger.Warn("failed to write request body dump", "error", err, "filename", bodyFilename)
 		return
