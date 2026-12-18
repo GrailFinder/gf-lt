@@ -11,6 +11,35 @@ import (
 	"github.com/rivo/tview"
 )
 
+func TestNotifyFinalResponse(t *testing.T) {
+	oldCfg, oldNotify := cfg, notifySendFunc
+	t.Cleanup(func() {
+		cfg, notifySendFunc = oldCfg, oldNotify
+	})
+	cfg = &config.Config{UseNotifySend: true}
+
+	var topics, messages []string
+	notifySendFunc = func(topic, message string) error {
+		topics = append(topics, topic)
+		messages = append(messages, message)
+		return nil
+	}
+
+	notifyFinalResponse("<think>secret plan</think>Hello\n\n  world ")
+	if len(messages) != 1 {
+		t.Fatalf("notifications = %d, want 1", len(messages))
+	}
+	if topics[0] != "response complete" || messages[0] != "Hello world" {
+		t.Fatalf("notification = %q / %q, want response complete / Hello world", topics[0], messages[0])
+	}
+
+	// A thinking-only response still notifies that the turn ended.
+	notifyFinalResponse("<think>just a plan</think>")
+	if len(messages) != 2 || messages[1] != "response complete" {
+		t.Fatalf("thinking-only notification = %v, want fallback message", messages)
+	}
+}
+
 func TestMakeStatusLineHidesCompletionControlsInChatMode(t *testing.T) {
 	origCfg, origBody, origChat := cfg, chatBody, activeChatName
 	defer func() {

@@ -1736,7 +1736,27 @@ out:
 		refreshChatDisplay()
 		updateStatusLine()
 	}
-	// No tool call - signal completion now
+	// Check if this message was sent privately to specific characters. If so,
+	// AutoTurn will start another LLM round, so this response is still in-between
+	// and must not fire the final-response notification.
+	// Skip the trailing timestamp marker when looking for the message that
+	// may have been addressed to another character.
+	continued := false
+	if cfg.AutoTurn {
+		lastIdx := lastNonStampIndex(chatBody.Messages)
+		if lastIdx >= 0 {
+			lastMsg := chatBody.Messages[lastIdx]
+			if len(lastMsg.KnownTo) > 0 {
+				if recipient, ok := getValidKnowToRecipient(&lastMsg); ok && recipient != "" {
+					continued = true
+				}
+			}
+		}
+	}
+	if !continued && !interruptResp.Load() && !cfg.MissionMode {
+		notifyFinalResponse(respTextNoThink)
+	}
+	// No tool call and no continuation - signal completion now
 	if cfg.CLIMode && cliRespDone != nil {
 		select {
 		case cliRespDone <- true:
@@ -1747,8 +1767,6 @@ out:
 	// If so, trigger those characters to respond if that char is not controlled by user
 	// perhaps we should have narrator role to determine which char is next to act
 	if cfg.AutoTurn {
-		// Skip the trailing timestamp marker when looking for the message that
-		// may have been addressed to another character.
 		lastIdx := lastNonStampIndex(chatBody.Messages)
 		if lastIdx >= 0 {
 			lastMsg := chatBody.Messages[lastIdx]

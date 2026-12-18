@@ -1921,6 +1921,9 @@ func GetCardByRole(role string) *models.CharCard {
 	return sysMap[cardID]
 }
 
+// notifySendFunc is a package variable so tests can capture notifications.
+var notifySendFunc = notifySend
+
 func notifySend(topic, message string) error {
 	// Sanitize message to remove control characters that notify-send doesn't handle
 	sanitized := strings.Map(func(r rune) rune {
@@ -1935,6 +1938,27 @@ func notifySend(topic, message string) error {
 	}
 	cmd := exec.Command("notify-send", topic, sanitized)
 	return cmd.Run()
+}
+
+// responseNotificationPreview turns the final assistant text into a compact
+// one-line notification body, dropping thinking blocks and collapsing whitespace.
+func responseNotificationPreview(text string) string {
+	plain := models.ThinkRE.ReplaceAllString(text, " ")
+	plain = strings.Join(strings.Fields(plain), " ")
+	if plain == "" {
+		return "response complete"
+	}
+	const maxRunes = 180
+	if runes := []rune(plain); len(runes) > maxRunes {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	return plain
+}
+
+// notifyFinalResponse notifies the user once an assistant turn has actually
+// finished (no tool call or AutoTurn continuation follows it).
+func notifyFinalResponse(text string) {
+	showToast("response complete", responseNotificationPreview(text))
 }
 
 type TermGeometry struct {

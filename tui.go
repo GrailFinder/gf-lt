@@ -337,7 +337,7 @@ func answerConfirm(approved bool) bool {
 
 func showToast(title, message string) {
 	if cfg.UseNotifySend {
-		_ = notifySend(title, message)
+		_ = notifySendFunc(title, message)
 		return
 	}
 	if cfg.CLIMode {
