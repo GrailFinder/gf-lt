@@ -157,6 +157,7 @@ var (
 	toolCallEditArea       *tview.TextArea
 	editImageInfoView      *tview.TextView
 	textView               *tview.TextView
+	liveView               *tview.TextView
 	statusLineWidget       *tview.TextView
 	helpView               *tview.TextView
 	flex                   *tview.Flex
@@ -283,6 +284,162 @@ var (
 Press <Esc>, <Enter> or 'x' to return
 `
 )
+
+const (
+	livePanelThinking    = "thinking"
+	livePanelResponse    = "response"
+	liveThinkingTailRows = 3
+	liveResponseMaxRows  = 8
+	livePanelKeepBytes   = 32768
+)
+
+var (
+	livePanelMu         sync.Mutex
+	livePanelKind       string
+	livePanelText       string
+	livePanelLastHeight = -1
+)
+
+// tailString returns the last max bytes of s without splitting a UTF-8 rune.
+func tailString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	i := len(s) - max
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
+// setLivePanel updates the live bottom panel (model thinking / streaming reply)
+// without touching the committed transcript.
+func setLivePanel(kind, text string) {
+	if cfg == nil || cfg.CLIMode {
+		return
+	}
+	text = tailString(text, livePanelKeepBytes)
+	livePanelMu.Lock()
+	changed := livePanelKind != kind || livePanelText != text
+	livePanelKind, livePanelText = kind, text
+	livePanelMu.Unlock()
+	if changed && app != nil {
+		app.Draw()
+	}
+}
+
+func clearLivePanel() {
+	livePanelMu.Lock()
+	changed := livePanelKind != "" || livePanelText != ""
+	livePanelKind, livePanelText = "", ""
+	livePanelMu.Unlock()
+	if changed && app != nil {
+		app.Draw()
+	}
+}
+
+// livePanelDisplayLines renders the tail that fits in the active widget.
+// Style tags are added after wrapping so they do not affect the row count.
+func livePanelDisplayLines(kind, text string, width int) []string {
+	if width <= 0 {
+		width = 80
+	}
+	switch kind {
+	case livePanelThinking:
+		plain := strings.TrimSpace(text)
+		plain = strings.TrimPrefix(plain, "<think>")
+		plain = strings.TrimSuffix(plain, "</think>")
+		plain = strings.TrimSpace(plain)
+		if plain == "" {
+			return []string{"[gray::i]thinking>[-:-:-]"}
+		}
+		wrapped := tview.WordWrap(plain, width)
+		if len(wrapped) > liveThinkingTailRows {
+			wrapped = wrapped[len(wrapped)-liveThinkingTailRows:]
+		}
+		// Keep a header plus the tail rows so the block is distinguishable
+		// from the committed transcript.
+		header := "[gray::i]thinking>[-:-:-]"
+		if len(wrapped) >= liveThinkingTailRows {
+			header = fmt.Sprintf("[gray::i]thinking> … (%d lines)[-:-:-]", len(tview.WordWrap(plain, width)))
+		}
+		lines := make([]string, 0, len(wrapped)+1)
+		lines = append(lines, header)
+		for _, line := range wrapped {
+			lines = append(lines, "[gray::i]"+tview.Escape(line)+"[-:-:-]")
+		}
+		return lines
+	case livePanelResponse:
+		wrapped := tview.WordWrap(text, width)
+		if len(wrapped) == 0 {
+			return nil
+		}
+		if len(wrapped) > liveResponseMaxRows {
+			wrapped = wrapped[len(wrapped)-liveResponseMaxRows:]
+		}
+		lines := make([]string, 0, len(wrapped))
+		for _, line := range wrapped {
+			lines = append(lines, tview.Escape(line))
+		}
+		return lines
+	}
+	return nil
+}
+
+// addLiveViewToFlex appends the live panel with height 0; resizeLiveView sets
+// the real height on the next draw so a rebuilt flex never keeps a stale size.
+func addLiveViewToFlex() {
+	if flex == nil || liveView == nil {
+		return
+	}
+	flex.AddItem(liveView, 0, 0, false)
+	livePanelLastHeight = -1
+}
+
+// resizeLiveView fits the live panel to its tail, capped so it never swallows
+// the transcript. Runs from BeforeDrawFunc on the tview main goroutine.
+func resizeLiveView(width, maxHeight int) {
+	if flex == nil || liveView == nil {
+		return
+	}
+	livePanelMu.Lock()
+	kind, text := livePanelKind, livePanelText
+	livePanelMu.Unlock()
+	lines := livePanelDisplayLines(kind, text, width)
+	if kind == "" || len(lines) == 0 {
+		if livePanelLastHeight != 0 {
+			if liveView.GetText(false) != "" {
+				liveView.SetText("")
+			}
+			flex.ResizeItem(liveView, 0, 0)
+			livePanelLastHeight = 0
+		}
+		return
+	}
+	maxRows := liveResponseMaxRows
+	if kind == livePanelThinking {
+		maxRows = liveThinkingTailRows + 1
+	}
+	if maxHeight > 4 {
+		if avail := maxHeight - 4; avail < maxRows {
+			maxRows = avail
+		}
+	}
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	if len(lines) > maxRows {
+		lines = lines[len(lines)-maxRows:]
+	}
+	rendered := strings.Join(lines, "\n")
+	if liveView.GetText(false) != rendered {
+		liveView.SetText(rendered)
+	}
+	if livePanelLastHeight != len(lines) {
+		flex.ResizeItem(liveView, len(lines), 0)
+		livePanelLastHeight = len(lines)
+	}
+}
 
 func setShellMode(enabled bool) {
 	shellMode = enabled
@@ -518,6 +675,7 @@ func initTUI() {
 	app.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
 		w, h := screen.Size()
 		resizeStatusLine(w, h)
+		resizeLiveView(w, h)
 		return false
 	})
 	// Capture terminal size using tcell
@@ -649,8 +807,9 @@ func initTUI() {
 		AddItem(notificationWidget, 0, 0, false)
 	//
 	flex = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(textView, 0, 40, false).
-		AddItem(bottomFlex, bottomFlexSize, 0, true)
+		AddItem(textView, 0, 40, false)
+	addLiveViewToFlex()
+	flex.AddItem(bottomFlex, bottomFlexSize, 0, true)
 	addStatusLineToFlex()
 	// textView.SetBorder(true).SetTitle("chat")
 	textView.SetDoneFunc(func(key tcell.Key) {
@@ -676,6 +835,9 @@ func initTUI() {
 	textView.SetInputCapture(transcriptKeyCapture)
 	focusSwitcher[textArea] = textView
 	focusSwitcher[textView] = textArea
+	liveView = tview.NewTextView().
+		SetDynamicColors(true).
+		SetWrap(true)
 	statusLineWidget = tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignCenter)
@@ -690,8 +852,9 @@ func initTUI() {
 	})
 	// Initially set up flex without search bar
 	flex = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(textView, 0, 40, false).
-		AddItem(bottomFlex, bottomFlexSize, 0, true)
+		AddItem(textView, 0, 40, false)
+	addLiveViewToFlex()
+	flex.AddItem(bottomFlex, bottomFlexSize, 0, true)
 	addStatusLineToFlex()
 	editArea = tview.NewTextArea().
 		SetPlaceholder("Replace msg...")

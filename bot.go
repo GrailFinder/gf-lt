@@ -1513,6 +1513,7 @@ func chatRound(r *models.ChatRoundReq) error {
 	}
 	go sendMsgToLLM(reader)
 	logger.Debug("looking at vars in chatRound", "msg", r.UserMsg, "regen", r.Regen, "resume", r.Resume)
+	liveTUI := !cfg.CLIMode && liveView != nil
 	msgIdx := len(chatBody.Messages)
 	if !r.Resume {
 		// Add the "before" marker first, then point msgIdx at the assistant
@@ -1542,7 +1543,9 @@ func chatRound(r *models.ChatRoundReq) error {
 				nl = "\n"
 			}
 		}
-		outputHandler.Writef("%s[-:-:b](%d) %s[-:-:-]\n", nl, msgIdx, roleToIcon(botPersona))
+		if !liveTUI {
+			outputHandler.Writef("%s[-:-:b](%d) %s[-:-:-]\n", nl, msgIdx, roleToIcon(botPersona))
+		}
 	} else {
 		// Continue the last real message, skipping a trailing "after" marker.
 		msgIdx = lastNonStampIndex(chatBody.Messages)
@@ -1556,10 +1559,58 @@ func chatRound(r *models.ChatRoundReq) error {
 	inThinkingBlock := false
 	thinkingBuffer := strings.Builder{}
 	justExitedThinkingCollapsed := false
+	visibleLiveText := strings.Builder{}
+	handleLiveChunk := func(chunk string, allowTTS bool) {
+		appendResp := func(s string) {
+			if s == "" {
+				return
+			}
+			respText.WriteString(s)
+			if !r.Resume {
+				chatBody.Messages[msgIdx].Content = respText.String()
+			}
+		}
+		for len(chunk) > 0 {
+			if inThinkingBlock {
+				closeTag := "</think>"
+				if idx := strings.Index(chunk, closeTag); idx >= 0 {
+					part := chunk[:idx+len(closeTag)]
+					thinkingBuffer.WriteString(part)
+					appendResp(part)
+					chunk = chunk[idx+len(closeTag):]
+					inThinkingBlock = false
+					if chunk == "" {
+						setLivePanel(livePanelThinking, thinkingBuffer.String())
+					}
+					continue
+				}
+				thinkingBuffer.WriteString(chunk)
+				appendResp(chunk)
+				setLivePanel(livePanelThinking, thinkingBuffer.String())
+				return
+			}
+			if strings.HasPrefix(chunk, "<think>") {
+				inThinkingBlock = true
+				thinkingBuffer.Reset()
+				continue
+			}
+			visibleLiveText.WriteString(chunk)
+			appendResp(chunk)
+			setLivePanel(livePanelResponse, visibleLiveText.String())
+			if allowTTS && cfg.TTS_ENABLED {
+				ttsTextQueued(chunk)
+			}
+			return
+		}
+	}
 out:
 	for {
 		select {
 		case chunk := <-chunkChan:
+			if liveTUI {
+				handleLiveChunk(chunk, true)
+				continue
+			}
 			// Handle thinking blocks during streaming
 			if strings.HasPrefix(chunk, "<think>") && !inThinkingBlock {
 				// Start of thinking block
@@ -1606,7 +1657,7 @@ out:
 			respText.WriteString(chunk)
 			// Update the message in chatBody.Messages so it persists during Alt+T
 			if !r.Resume {
-				chatBody.Messages[msgIdx].Content += respText.String()
+				chatBody.Messages[msgIdx].Content = respText.String()
 			}
 			if cfg.AutoScrollEnabled {
 				outputHandler.ScrollToEnd()
@@ -1623,6 +1674,10 @@ out:
 			interrupted := interruptResp.Load()
 			for len(chunkChan) > 0 {
 				chunk := <-chunkChan
+				if liveTUI {
+					handleLiveChunk(chunk, !interrupted)
+					continue
+				}
 				outputHandler.Write(chunk)
 				respText.WriteString(chunk)
 				if cfg.AutoScrollEnabled {
@@ -1637,6 +1692,9 @@ out:
 			}
 			break out
 		}
+	}
+	if liveTUI {
+		clearLivePanel()
 	}
 	var msgStats *models.ResponseStats
 	if lastRespStats != nil {

@@ -1126,6 +1126,7 @@ func updateFlexLayout() {
 	destroyChatOverlay()
 	flex.Clear()
 	flex.AddItem(textView, 0, 40, false)
+	addLiveViewToFlex()
 	if shellMode {
 		// Single-line input, no border: 3 rows of padding is plenty.
 		flex.AddItem(shellInput, 3, 0, false)

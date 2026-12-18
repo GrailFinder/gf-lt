@@ -79,6 +79,62 @@ func TestResizeTextAreaKeepsOffsetWhenClamped(t *testing.T) {
 	}
 }
 
+// TestLivePanelTail keeps the live panel bounded: thinking shows a header plus
+// its last rows, and a streaming reply keeps only its tail.
+func TestLivePanelTail(t *testing.T) {
+	tail := livePanelDisplayLines(livePanelThinking, "a\nb\nc\nd\ne", 80)
+	if len(tail) == 0 || !strings.Contains(tail[0], "thinking>") {
+		t.Fatalf("thinking panel missing header: %v", tail)
+	}
+	if len(tail) != liveThinkingTailRows+1 {
+		t.Fatalf("thinking rows = %d, want %d", len(tail), liveThinkingTailRows+1)
+	}
+	if !strings.Contains(tail[len(tail)-1], "e") {
+		t.Fatalf("thinking tail does not end at latest line: %v", tail)
+	}
+	reply := livePanelDisplayLines(livePanelResponse, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10", 80)
+	if len(reply) != liveResponseMaxRows {
+		t.Fatalf("response rows = %d, want %d", len(reply), liveResponseMaxRows)
+	}
+	if reply[len(reply)-1] != "10" {
+		t.Fatalf("response tail = %v, want latest line 10", reply)
+	}
+}
+
+// TestResizeLiveViewFitsContent checks the flex row for the active panel grows
+// and collapses with its rendered tail.
+func TestResizeLiveViewFitsContent(t *testing.T) {
+	oldFlex, oldLive := flex, liveView
+	oldKind, oldText, oldHeight := livePanelKind, livePanelText, livePanelLastHeight
+	t.Cleanup(func() {
+		flex, liveView = oldFlex, oldLive
+		livePanelKind, livePanelText, livePanelLastHeight = oldKind, oldText, oldHeight
+	})
+	liveView = tview.NewTextView().SetDynamicColors(true).SetWrap(true)
+	flex = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(tview.NewTextView(), 0, 1, false)
+	addLiveViewToFlex()
+	flex.SetRect(0, 0, 80, 30)
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatalf("simulation screen: %v", err)
+	}
+	defer screen.Fini()
+	screen.SetSize(80, 30)
+	livePanelKind, livePanelText = livePanelThinking, "line one\nline two"
+	resizeLiveView(80, 30)
+	flex.Draw(screen)
+	if _, _, _, h := liveView.GetRect(); h != 3 {
+		t.Fatalf("live panel height = %d, want header + 2 rows", h)
+	}
+	livePanelKind, livePanelText = "", ""
+	resizeLiveView(80, 30)
+	flex.Draw(screen)
+	if _, _, _, h := liveView.GetRect(); h != 0 {
+		t.Fatalf("cleared live panel height = %d, want 0", h)
+	}
+}
+
 // TestStatusLineResizesToContent verifies the status line only takes the rows
 // its current text needs: one row in chat mode, two when it has a second line
 // or wraps.
