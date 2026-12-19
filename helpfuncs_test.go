@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"gf-lt/config"
 	"gf-lt/models"
@@ -115,5 +116,100 @@ func TestModalCentersItem(t *testing.T) {
 			t.Errorf("%s: got %dx%d at %d,%d, want %dx%d at %d,%d",
 				tc.name, w, h, x, y, tc.width, tc.height, tc.wantX, tc.wantY)
 		}
+	}
+}
+
+func setupShellTest(t *testing.T) {
+	t.Helper()
+	oldTV, oldCfg, oldBody := textView, cfg, chatBody
+	oldDir, oldHist, oldPos := shellDir, shellHistory, shellHistoryPos
+	oldApp, oldFlex, oldNotif, oldStatus := app, flex, notificationWidget, statusLineWidget
+	oldRunning := shellRunning.Load()
+	t.Cleanup(func() {
+		cancelShellCommand()
+		deadline := time.Now().Add(5 * time.Second)
+		for shellRunning.Load() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		textView, cfg, chatBody = oldTV, oldCfg, oldBody
+		shellDir, shellHistory, shellHistoryPos = oldDir, oldHist, oldPos
+		app, flex, notificationWidget, statusLineWidget = oldApp, oldFlex, oldNotif, oldStatus
+		shellRunning.Store(oldRunning)
+	})
+	cfg = &config.Config{ToolRole: "tool", AutoScrollEnabled: false}
+	textView = tview.NewTextView().SetDynamicColors(true)
+	textView.SetRect(0, 0, 80, 20)
+	chatBody = &models.ChatBody{}
+	shellDir = t.TempDir()
+	shellHistory = nil
+	shellHistoryPos = -1
+	app, flex, notificationWidget, statusLineWidget = nil, nil, nil, nil
+}
+
+func waitShellIdle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for shellRunning.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("shell command did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestShellModeCommandRunsInBackground covers the frozen-UI bug: executing a
+// shell-mode command used to call CombinedOutput inside the tview event
+// callback, so the interface stopped redrawing and accepting keys until the
+// command exited. Submission must return immediately and stream output as it
+// arrives.
+func TestShellModeCommandRunsInBackground(t *testing.T) {
+	setupShellTest(t)
+
+	cmd := "printf 'hello\\n'; sleep 0.2"
+	start := time.Now()
+	if !executeCommandAndDisplay(cmd) {
+		t.Fatal("command was not accepted")
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("executeCommandAndDisplay blocked for %s, want immediate return", elapsed)
+	}
+	// The prompt is busy: a second submission is rejected and does not start.
+	if executeCommandAndDisplay("echo should-not-run") {
+		t.Error("second shell command should be rejected while one is running")
+	}
+
+	waitShellIdle(t)
+
+	transcript := textView.GetText(true)
+	if !strings.Contains(transcript, "hello") {
+		t.Errorf("transcript missing streamed output: %q", transcript)
+	}
+	if strings.Contains(transcript, "should-not-run") {
+		t.Errorf("rejected command must not appear in transcript: %q", transcript)
+	}
+	if len(chatBody.Messages) != 1 || !strings.Contains(chatBody.Messages[0].Content, "hello") {
+		t.Errorf("chat messages = %+v, want one command message with output", chatBody.Messages)
+	}
+	if len(shellHistory) != 1 || shellHistory[0] != cmd {
+		t.Errorf("shellHistory = %q, want %q", shellHistory, cmd)
+	}
+}
+
+func TestShellModeCommandCanBeCancelled(t *testing.T) {
+	setupShellTest(t)
+
+	if !executeCommandAndDisplay("sleep 30") {
+		t.Fatal("command was not accepted")
+	}
+	if !shellRunning.Load() {
+		t.Fatal("command should be marked running immediately after submission")
+	}
+	if !cancelShellCommand() {
+		t.Fatal("cancelShellCommand reported no running command")
+	}
+	waitShellIdle(t)
+
+	if got := textView.GetText(true); !strings.Contains(got, "cancelled") {
+		t.Errorf("transcript should record cancellation, got %q", got)
 	}
 }

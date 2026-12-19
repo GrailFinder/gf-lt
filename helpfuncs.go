@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -557,8 +560,9 @@ func makeStatusLine() string {
 	var shellModeInfo string
 	if shellMode {
 		shellModeInfo = " | [green:-:b]SHELL MODE[-:-:-]"
-	} else {
-		shellModeInfo = ""
+	}
+	if shellRunning.Load() {
+		shellModeInfo += " | [yellow:-:b]shell command running[-:-:-] (ctrl+c to cancel)"
 	}
 	// Get model color based on load status for local llama.cpp models
 	modelColor := getModelColor()
@@ -1107,6 +1111,15 @@ func deepseekModelValidator() error {
 
 // == shellmode ==
 
+// State of the shell command currently running in the background. Only one
+// runs at a time: the prompt stays usable for scrolling and typing, but a
+// second submission is rejected rather than interleaving two transcripts.
+var (
+	shellRunning  atomic.Bool
+	shellCancelMu sync.Mutex
+	shellCancel   context.CancelFunc
+)
+
 func toggleShellMode() {
 	shellMode = !shellMode
 	setShellMode(shellMode)
@@ -1153,7 +1166,100 @@ func updateFlexLayout() {
 	}
 }
 
-func executeCommandAndDisplay(cmdText string) {
+// shellOutput is the combined stdout/stderr sink for a running shell command.
+// os/exec copies the two streams from separate goroutines, so writes are
+// locked; the transcript pump drains pending text on a timer rather than per
+// write so a chatty command cannot flood the tview update queue.
+type shellOutput struct {
+	mu      sync.Mutex
+	pending strings.Builder
+	total   int
+	last    byte
+}
+
+func (o *shellOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	o.pending.Write(p)
+	o.total += len(p)
+	if len(p) > 0 {
+		o.last = p[len(p)-1]
+	}
+	o.mu.Unlock()
+	return len(p), nil
+}
+
+func (o *shellOutput) take() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := o.pending.String()
+	o.pending.Reset()
+	return s
+}
+
+func (o *shellOutput) hasOutput() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.total > 0
+}
+
+func (o *shellOutput) endsWithNewline() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.total == 0 || o.last == '\n'
+}
+
+// queueUIUpdate serializes a UI mutation onto the tview event loop. Shell
+// commands run in a goroutine; touching widgets from there would race with
+// tview's main loop.
+func queueUIUpdate(fn func()) {
+	if app == nil {
+		fn()
+		return
+	}
+	app.QueueUpdateDraw(fn)
+}
+
+// appendShellChunk writes streamed output to the transcript and the reserved
+// chat message. Must run on the event loop (or with no app in tests).
+func appendShellChunk(chunk string, msgIdx int) {
+	if chunk == "" {
+		return
+	}
+	fmt.Fprint(textView, chunk)
+	if msgIdx >= 0 && msgIdx < len(chatBody.Messages) {
+		chatBody.Messages[msgIdx].Content += chunk
+	}
+	if cfg.AutoScrollEnabled {
+		textView.ScrollToEnd()
+	}
+}
+
+// cancelShellCommand stops the currently running shell command, if any. The
+// whole process group is killed so children (e.g. make -> python) do not keep
+// running after the shell exits.
+func cancelShellCommand() bool {
+	if !shellRunning.Load() {
+		return false
+	}
+	shellCancelMu.Lock()
+	cancel := shellCancel
+	shellCancelMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
+// executeCommandAndDisplay submits a shell-mode command. It returns true when
+// the input should be cleared (accepted, or the cd fast path ran); false when
+// rejected because another command is still running.
+//
+// Long commands must not run on the tview event goroutine: CombinedOutput
+// there froze redraws and key handling until the process exited. The command
+// now runs in the background, its output is streamed into the transcript, and
+// the status line shows that it is running (Ctrl+C / F6 cancels it).
+func executeCommandAndDisplay(cmdText string) bool {
 	cmdText = strings.TrimSpace(cmdText)
 	if cmdText == "" {
 		fmt.Fprintf(textView, "\n[red]Error: No command provided[-:-:-]\n")
@@ -1161,7 +1267,11 @@ func executeCommandAndDisplay(cmdText string) {
 			textView.ScrollToEnd()
 		}
 		colorText()
-		return
+		return true
+	}
+	if shellRunning.Load() {
+		showToast("shell", "a command is still running (ctrl+c to cancel)")
+		return false
 	}
 	workingDir := shellDir
 	if workingDir == "" {
@@ -1202,7 +1312,7 @@ func executeCommandAndDisplay(cmdText string) {
 				textView.ScrollToEnd()
 			}
 			colorText()
-			return
+			return true
 		} else {
 			outputContent := "cd: " + newDir + ": No such file or directory"
 			fmt.Fprintf(textView, "\n[-:-:b](%d) <%s>: [-:-:-]\n$ %s\n",
@@ -1217,58 +1327,117 @@ func executeCommandAndDisplay(cmdText string) {
 				textView.ScrollToEnd()
 			}
 			colorText()
-			return
+			return true
 		}
 	}
-	// Use /bin/sh to support pipes, redirects, etc.
-	cmd := exec.Command("/bin/sh", "-c", cmdText)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", cmdText)
 	cmd.Dir = workingDir
-	// Execute the command and get output
-	output, err := cmd.CombinedOutput()
-	// Add the command being executed to the chat
-	fmt.Fprintf(textView, "\n[-:-:b](%d) <%s>: [-:-:-]\n$ %s\n",
-		len(chatBody.Messages), cfg.ToolRole, cmdText)
-	var outputContent string
-	if err != nil {
-		// Include both output and error
-		errorMsg := "Error: " + err.Error()
-		fmt.Fprintf(textView, "[red]%s[-:-:-]\n", errorMsg)
-		if len(output) > 0 {
-			outputStr := string(output)
-			fmt.Fprintf(textView, "[red]%s[-:-:-]\n", outputStr)
-			outputContent = errorMsg + "\n" + outputStr
-		} else {
-			outputContent = errorMsg
+	// Own process group so cancel stops children (make -> python), not just
+	// the /bin/sh wrapper.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
 		}
-	} else {
-		// Only output if successful
-		if len(output) > 0 {
-			outputStr := string(output)
-			fmt.Fprintf(textView, "[green]%s[-:-:-]\n", outputStr)
-			outputContent = outputStr
-		} else {
-			successMsg := "Command executed successfully (no output)"
-			fmt.Fprintf(textView, "[green]%s[-:-:-]\n", successMsg)
-			outputContent = successMsg
-		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	// Combine command and output in a single message for chat history
-	combinedContent := "$ " + cmdText + "\n\n" + outputContent
-	combinedMsg := models.RoleMsg{
+	cmd.WaitDelay = 2 * time.Second
+
+	out := &shellOutput{}
+	cmd.Stdout = out
+	cmd.Stderr = out
+
+	shellCancelMu.Lock()
+	shellCancel = cancel
+	shellCancelMu.Unlock()
+	shellRunning.Store(true)
+
+	// Echo the command and reserve its message slot immediately, so a slow
+	// command is visibly running instead of looking like a frozen UI.
+	msgIdx := len(chatBody.Messages)
+	fmt.Fprintf(textView, "\n[-:-:b](%d) <%s>: [-:-:-]\n$ %s\n", msgIdx, cfg.ToolRole, cmdText)
+	chatBody.Messages = append(chatBody.Messages, models.RoleMsg{
 		Role:    cfg.ToolRole,
-		Content: combinedContent,
-	}
-	chatBody.Messages = append(chatBody.Messages, combinedMsg)
-	// Scroll to end and update colors
+		Content: "$ " + cmdText + "\n\n",
+	})
 	if cfg.AutoScrollEnabled {
 		textView.ScrollToEnd()
 	}
-	colorText()
-	// Add command to history (avoid duplicates at the end)
+	updateStatusLine()
+
+	// Record it now: a long or cancelled command should still be recallable.
 	if len(shellHistory) == 0 || shellHistory[len(shellHistory)-1] != cmdText {
 		shellHistory = append(shellHistory, cmdText)
 	}
 	shellHistoryPos = -1
+
+	go func() {
+		defer cancel()
+		var runErr error
+		if err := cmd.Start(); err != nil {
+			runErr = err
+		} else {
+			stopPump := make(chan struct{})
+			pumpDone := make(chan struct{})
+			go func() {
+				defer close(pumpDone)
+				ticker := time.NewTicker(80 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopPump:
+						return
+					case <-ticker.C:
+						if chunk := out.take(); chunk != "" {
+							queueUIUpdate(func() { appendShellChunk(chunk, msgIdx) })
+						}
+					}
+				}
+			}()
+			runErr = cmd.Wait()
+			close(stopPump)
+			<-pumpDone
+		}
+		cancelled := runCtx.Err() == context.Canceled
+		queueUIUpdate(func() {
+			if chunk := out.take(); chunk != "" {
+				appendShellChunk(chunk, msgIdx)
+			}
+			statusView, statusContent := "", ""
+			switch {
+			case cancelled:
+				statusView = "\n[yellow]^C cancelled[-:-:-]\n"
+				statusContent = "\n^C cancelled\n"
+			case runErr != nil:
+				statusView = fmt.Sprintf("\n[red]Error: %s[-:-:-]\n", runErr.Error())
+				statusContent = "\nError: " + runErr.Error() + "\n"
+			case !out.hasOutput():
+				statusView = "[green]Command executed successfully (no output)[-:-:-]\n"
+				statusContent = "Command executed successfully (no output)"
+			case !out.endsWithNewline():
+				statusView = "\n"
+				statusContent = "\n"
+			}
+			if statusView != "" {
+				fmt.Fprint(textView, statusView)
+				if msgIdx >= 0 && msgIdx < len(chatBody.Messages) {
+					chatBody.Messages[msgIdx].Content += statusContent
+				}
+			}
+			shellRunning.Store(false)
+			shellCancelMu.Lock()
+			shellCancel = nil
+			shellCancelMu.Unlock()
+			if cfg.AutoScrollEnabled {
+				textView.ScrollToEnd()
+			}
+			colorText()
+			updateStatusLine()
+		})
+	}()
+	return true
 }
 
 // == search ==

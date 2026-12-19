@@ -699,10 +699,9 @@ func initTUI() {
 		SetDoneFunc(func(key tcell.Key) {
 			if key == tcell.KeyEnter {
 				cmd := shellInput.GetText()
-				if cmd != "" {
-					executeCommandAndDisplay(cmd)
+				if cmd == "" || executeCommandAndDisplay(cmd) {
+					shellInput.SetText("")
 				}
-				shellInput.SetText("")
 			}
 		})
 	// Copy your file completion logic to shellInput's InputCapture
@@ -1361,6 +1360,11 @@ func initTUI() {
 			return nil
 		}
 		if event.Key() == tcell.KeyF6 {
+			// A shell-mode command runs in the background too; F6 is the
+			// interrupt key, so stop it along with any LLM round.
+			if cancelShellCommand() {
+				logger.Info("F6: cancelled running shell command")
+			}
 			interruptResp.Store(true)
 			// Also tear the request down: while the model has not produced its
 			// first byte the read loop is not running, so the flag alone would
@@ -1670,6 +1674,13 @@ func initTUI() {
 		}
 		// INFO: shutdown
 		if event.Key() == tcell.KeyCtrlC {
+			// While a shell-mode command is running, Ctrl+C cancels that
+			// command instead of quitting gf-lt. Press it again once the
+			// command has stopped to exit.
+			if cancelShellCommand() {
+				logger.Info("Ctrl+C: cancelled running shell command")
+				return nil
+			}
 			logger.Info("caught Ctrl+C via tcell event")
 			go func() {
 				destroyChatOverlay()
@@ -1756,8 +1767,7 @@ func initTUI() {
 		if event.Key() == tcell.KeyEscape && !editMode && !botRespMode.Load() {
 			if shellMode {
 				cmdText := shellInput.GetText()
-				if cmdText != "" {
-					executeCommandAndDisplay(cmdText)
+				if cmdText == "" || executeCommandAndDisplay(cmdText) {
 					shellInput.SetText("")
 				}
 				return nil
