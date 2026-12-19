@@ -287,9 +287,7 @@ Press <Esc>, <Enter> or 'x' to return
 
 const (
 	livePanelThinking    = "thinking"
-	livePanelResponse    = "response"
 	liveThinkingTailRows = 3
-	liveResponseMaxRows  = 8
 	livePanelKeepBytes   = 32768
 )
 
@@ -312,7 +310,7 @@ func tailString(s string, max int) string {
 	return s[i:]
 }
 
-// setLivePanel updates the live bottom panel (model thinking / streaming reply)
+// setLivePanel updates the live bottom panel (collapsed model thinking)
 // without touching the committed transcript.
 func setLivePanel(kind, text string) {
 	if cfg == nil || cfg.CLIMode {
@@ -369,19 +367,6 @@ func livePanelDisplayLines(kind, text string, width int) []string {
 			lines = append(lines, "[gray::i]"+tview.Escape(line)+"[-:-:-]")
 		}
 		return lines
-	case livePanelResponse:
-		wrapped := tview.WordWrap(text, width)
-		if len(wrapped) == 0 {
-			return nil
-		}
-		if len(wrapped) > liveResponseMaxRows {
-			wrapped = wrapped[len(wrapped)-liveResponseMaxRows:]
-		}
-		lines := make([]string, 0, len(wrapped))
-		for _, line := range wrapped {
-			lines = append(lines, tview.Escape(line))
-		}
-		return lines
 	}
 	return nil
 }
@@ -416,10 +401,7 @@ func resizeLiveView(width, maxHeight int) {
 		}
 		return
 	}
-	maxRows := liveResponseMaxRows
-	if kind == livePanelThinking {
-		maxRows = liveThinkingTailRows + 1
-	}
+	maxRows := liveThinkingTailRows + 1
 	if maxHeight > 4 {
 		if avail := maxHeight - 4; avail < maxRows {
 			maxRows = avail

@@ -80,7 +80,7 @@ func TestResizeTextAreaKeepsOffsetWhenClamped(t *testing.T) {
 }
 
 // TestLivePanelTail keeps the live panel bounded: thinking shows a header plus
-// its last rows, and a streaming reply keeps only its tail.
+// its last rows.
 func TestLivePanelTail(t *testing.T) {
 	tail := livePanelDisplayLines(livePanelThinking, "a\nb\nc\nd\ne", 80)
 	if len(tail) == 0 || !strings.Contains(tail[0], "thinking>") {
@@ -91,13 +91,6 @@ func TestLivePanelTail(t *testing.T) {
 	}
 	if !strings.Contains(tail[len(tail)-1], "e") {
 		t.Fatalf("thinking tail does not end at latest line: %v", tail)
-	}
-	reply := livePanelDisplayLines(livePanelResponse, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10", 80)
-	if len(reply) != liveResponseMaxRows {
-		t.Fatalf("response rows = %d, want %d", len(reply), liveResponseMaxRows)
-	}
-	if reply[len(reply)-1] != "10" {
-		t.Fatalf("response tail = %v, want latest line 10", reply)
 	}
 }
 

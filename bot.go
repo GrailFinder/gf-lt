@@ -1575,9 +1575,7 @@ func chatRound(r *models.ChatRoundReq) error {
 				nl = "\n"
 			}
 		}
-		if !liveTUI || !thinkingCollapsed {
-			outputHandler.Writef("%s[-:-:b](%d) %s[-:-:-]\n", nl, msgIdx, roleToIcon(botPersona))
-		}
+		outputHandler.Writef("%s[-:-:b](%d) %s[-:-:-]\n", nl, msgIdx, roleToIcon(botPersona))
 	} else {
 		// Continue the last real message, skipping a trailing "after" marker.
 		var ok bool
@@ -1597,7 +1595,6 @@ func chatRound(r *models.ChatRoundReq) error {
 	inThinkingBlock := false
 	thinkingBuffer := strings.Builder{}
 	justExitedThinkingCollapsed := false
-	visibleLiveText := strings.Builder{}
 	handleLiveChunk := func(chunk string, allowTTS bool) {
 		appendResp := func(s string) {
 			if s == "" {
@@ -1625,14 +1622,14 @@ func chatRound(r *models.ChatRoundReq) error {
 				}
 				return
 			}
-			visibleLiveText.WriteString(part)
-			if thinkingCollapsed {
-				setLivePanel(livePanelResponse, visibleLiveText.String())
-			} else {
-				outputHandler.Write(part)
-				if cfg.AutoScrollEnabled {
-					outputHandler.ScrollToEnd()
-				}
+			// The visible reply always streams into the transcript. In
+			// collapsed thinking mode only the thinking tail belongs in the
+			// live panel; routing the reply there too put the answer in the
+			// wrong widget and made it jump into the transcript only when
+			// the round finished.
+			outputHandler.Write(part)
+			if cfg.AutoScrollEnabled {
+				outputHandler.ScrollToEnd()
 			}
 			if allowTTS && cfg.TTS_ENABLED {
 				ttsTextQueued(part)
