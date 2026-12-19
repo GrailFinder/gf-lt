@@ -553,6 +553,90 @@ func vetoGit(argv []string) (string, bool) {
 	return "", false
 }
 
+// rmAutoApproved reports whether every operand of an rm command resolves
+// strictly inside one of cfg.AutoApproveDeleteDirs. It is the escape hatch for
+// scratch directories (notably /tmp): deleting files there should not stop the
+// agent for a prompt, while a command with even one operand elsewhere still
+// asks.
+//
+// The check is deliberately lexical and conservative:
+//   - operands containing shell expansion/glob characters are refused, since
+//     `{/tmp/x,/etc/passwd}` or `/tmp/$X` could expand elsewhere after the
+//     policy has judged the raw token;
+//   - the allowlisted directory itself is not "inside" itself (`rm -rf /tmp`
+//     still asks);
+//   - operands are resolved against FilePickerDir, where the shell runs, so a
+//     preceding `cd /tmp` in a chain is not credited (it would over-approve);
+//   - symlinks need no special handling because rm removes the link named by
+//     the operand, not its target.
+func rmAutoApproved(args []string) bool {
+	if cfg == nil || len(cfg.AutoApproveDeleteDirs) == 0 {
+		return false
+	}
+	var targets []string
+	literal := false
+	for _, a := range args {
+		if !literal {
+			if a == "--" {
+				literal = true
+				continue
+			}
+			if strings.HasPrefix(a, "-") && a != "-" {
+				continue
+			}
+		}
+		targets = append(targets, a)
+	}
+	if len(targets) == 0 {
+		return false
+	}
+	for _, t := range targets {
+		if t == "-" || strings.HasSuffix(t, "/") {
+			return false
+		}
+		if strings.ContainsAny(t, "*?[]{}~$\"'`\\") {
+			return false
+		}
+		abs := t
+		if !filepath.IsAbs(abs) {
+			base := ""
+			if cfg.FilePickerDir != "" {
+				base = cfg.FilePickerDir
+			}
+			if base == "" {
+				var err error
+				abs, err = filepath.Abs(abs)
+				if err != nil {
+					return false
+				}
+			} else {
+				abs = filepath.Join(base, abs)
+			}
+		}
+		abs = filepath.Clean(abs)
+		if !pathStrictlyUnderAny(abs, cfg.AutoApproveDeleteDirs) {
+			return false
+		}
+	}
+	return true
+}
+
+func pathStrictlyUnderAny(abs string, dirs []string) bool {
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		rel, err := filepath.Rel(filepath.Clean(dir), abs)
+		if err != nil {
+			continue
+		}
+		if rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
 // confirmCommand is the "ask a human" list. These are destructive or
 // far-reaching, but a person might reasonably want them, so where a person is
 // present we ask.
@@ -576,6 +660,9 @@ func confirmCommand(argv []string) (string, bool) {
 
 	switch name {
 	case "rm":
+		if rmAutoApproved(args) {
+			return "", false
+		}
 		return "rm (delete file)", true
 	case "sudo", "doas", "su":
 		return name + " (privilege escalation)", true

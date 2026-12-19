@@ -182,6 +182,11 @@ type Config struct {
 	FilePickerDir                 string                     `toml:"FilePickerDir"`
 	FilePickerExts                string                     `toml:"FilePickerExts"`
 	FSAllowOutOfRoot              bool                       `toml:"FSAllowOutOfRoot"`
+	// AutoApproveDeleteDirs lists directories under which `rm` operands are
+	// deleted without a confirmation prompt (e.g. ["/tmp"]). Only a command
+	// whose every operand lies strictly inside one of these directories skips
+	// the prompt; the veto list still applies first.
+	AutoApproveDeleteDirs         []string                   `toml:"AutoApproveDeleteDirs"`
 	ImagePreview                  bool                       `toml:"ImagePreview"`
 	EnableMouse                   bool                       `toml:"EnableMouse"`
 	MCPServers                    map[string]MCPServerConfig `toml:"MCPServers"`
@@ -351,6 +356,26 @@ func LoadConfig(fn string) (*Config, error) {
 		if abs, err := filepath.Abs(config.FilePickerDir); err == nil {
 			config.FilePickerDir = abs
 		}
+	}
+	// Resolve AutoApproveDeleteDirs once, so the policy check at tool-call
+	// time compares cleaned absolute paths. Empty entries are dropped: they
+	// would otherwise clean to "." and trust the whole working directory.
+	if len(config.AutoApproveDeleteDirs) > 0 {
+		dirs := make([]string, 0, len(config.AutoApproveDeleteDirs))
+		for _, d := range config.AutoApproveDeleteDirs {
+			d = strings.TrimSpace(d)
+			if d == "" {
+				continue
+			}
+			d = resolvePath(d, config.ConfigDir)
+			if !filepath.IsAbs(d) {
+				if abs, err := filepath.Abs(d); err == nil {
+					d = abs
+				}
+			}
+			dirs = append(dirs, filepath.Clean(d))
+		}
+		config.AutoApproveDeleteDirs = dirs
 	}
 	config.CurrentAPI = config.ChatAPI
 	// OpenCode Go defaults (https://opencode.ai/docs/go)

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"gf-lt/config"
 	"gf-lt/models"
 	"os"
 	"path/filepath"
@@ -380,5 +381,69 @@ func TestDeniedCommandDoesNotTouchTheFilesystem(t *testing.T) {
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Fatalf("a refused command must not have run: %v", err)
+	}
+}
+
+// TestAutoApproveDeleteDirs pins the escape hatch for scratch directories:
+// rm operands strictly inside a configured directory skip the confirmation
+// prompt, while anything else (or an ambiguous shell expansion) still asks.
+func TestAutoApproveDeleteDirs(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{
+		FilePickerDir:         "/tmp",
+		AutoApproveDeleteDirs: []string{"/tmp"},
+	}
+	defer func() { cfg = prev }()
+
+	autoApproved := []string{
+		"rm /tmp/file",
+		"rm -f /tmp/file",
+		"rm -rf /tmp/some/dir",
+		"rm /tmp/a /tmp/b",
+		"rm -- /tmp/-weird",
+		"rm /tmp/../tmp/file",
+		"rm sub/file", // resolves under FilePickerDir (/tmp)
+		"rm -rf /tmp/a && rm /tmp/b",
+	}
+	for _, c := range autoApproved {
+		if listConfirmed(t, c) {
+			t.Errorf("should be auto-approved: %q", c)
+		}
+	}
+
+	stillConfirmed := []string{
+		"rm /etc/passwd",
+		"rm /tmp/file /etc/passwd", // one operand outside is enough
+		"rm /tmp",                  // the allowed dir itself is not inside it
+		"rm -rf /tmp/",
+		"rm /tmp/../etc/passwd",
+		"rm /tmp/{x,/etc/passwd}",
+		"rm /tmp/$TARGET",
+		"rm /tmp/file*",
+		"rm /tmp2/file", // prefix must be a path boundary
+		"rm",            // no operands
+	}
+	for _, c := range stillConfirmed {
+		if !listConfirmed(t, c) {
+			t.Errorf("should still require confirmation: %q", c)
+		}
+	}
+
+	// The veto tier runs before the auto-approval, so even an overly broad
+	// allowlist cannot delete system paths unattended.
+	cfg.AutoApproveDeleteDirs = []string{"/etc"}
+	UnregisterConfirmConsumer()
+	if err := EnforceCommandPolicy("bash", "rm /etc/passwd"); err == nil {
+		t.Error("system path must remain vetoed despite AutoApproveDeleteDirs")
+	}
+}
+
+func TestAutoApproveDeleteDirsDisabledByDefault(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{FilePickerDir: "/tmp"}
+	defer func() { cfg = prev }()
+
+	if !listConfirmed(t, "rm /tmp/file") {
+		t.Error("without AutoApproveDeleteDirs, rm under /tmp must still ask")
 	}
 }

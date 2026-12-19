@@ -121,6 +121,33 @@ func TestResolveConfigPathPrecedence(t *testing.T) {
 	}
 }
 
+// TestLoadConfigAutoApproveDeleteDirs checks the directory list is normalized
+// to cleaned absolute paths and empty entries are dropped (they would clean to
+// "." and trust the whole launch directory).
+func TestLoadConfigAutoApproveDeleteDirs(t *testing.T) {
+	dir := t.TempDir()
+	fn := filepath.Join(dir, "config.toml")
+	body := "ChatAPI = \"http://localhost:8080/v1/chat/completions\"\n" +
+		"AutoApproveDeleteDirs = [\"/tmp/\", \"  \", \"scratch\", \"~/scratch\"]\n"
+	if err := os.WriteFile(fn, []byte(body), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := LoadConfig(fn)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	want := []string{"/tmp", filepath.Join(dir, "scratch"), filepath.Join(home, "scratch")}
+	if len(cfg.AutoApproveDeleteDirs) != len(want) {
+		t.Fatalf("AutoApproveDeleteDirs = %q, want %q", cfg.AutoApproveDeleteDirs, want)
+	}
+	for i := range want {
+		if cfg.AutoApproveDeleteDirs[i] != want[i] {
+			t.Errorf("AutoApproveDeleteDirs[%d] = %q, want %q", i, cfg.AutoApproveDeleteDirs[i], want[i])
+		}
+	}
+}
+
 // TestLoadConfigSysDirDefaultsToConfigDir: cards live next to config.toml
 // (make install-data puts them in <configdir>/sysprompts), so an omitted SysDir
 // must resolve there rather than against the launch directory.

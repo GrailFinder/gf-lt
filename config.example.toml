@@ -133,6 +133,9 @@ ReasoningEffort = "medium"
 PlaywrightEnabled = false
 PlaywrightDebug = false # when true opens in gui mode (headless=false)
 FSAllowOutOfRoot = true
+# Directories where `rm` is auto-approved instead of prompting (the veto list
+# still applies). Every operand must be strictly inside one of these dirs.
+# AutoApproveDeleteDirs = ["/tmp"]
 # notifications
 UseNotifySend = false
 # mcp
