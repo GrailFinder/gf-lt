@@ -182,6 +182,11 @@ type Config struct {
 	FilePickerDir                 string                     `toml:"FilePickerDir"`
 	FilePickerExts                string                     `toml:"FilePickerExts"`
 	FSAllowOutOfRoot              bool                       `toml:"FSAllowOutOfRoot"`
+	// YOLO skips the bash command policy entirely (vetoed and
+	// confirmation-listed commands run without asking) and also allows file
+	// tools to operate outside the workspace root. Toggle from the Ctrl+P
+	// props table; off by default.
+	YOLO                          bool                       `toml:"YOLO"`
 	// AutoApproveDeleteDirs lists directories under which `rm` operands are
 	// deleted without a confirmation prompt (e.g. ["/tmp"]). Only a command
 	// whose every operand lies strictly inside one of these directories skips

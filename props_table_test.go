@@ -187,3 +187,31 @@ func (pt *propsTable) rowIndexFor(label string) int {
 	}
 	return -1
 }
+
+func TestPropsRowsYOLOToggle(t *testing.T) {
+	c := &config.Config{}
+	withPropsTestCfg(t, c)
+
+	rows := propsRows(nil)
+	if !propsLabelShown(rows, "YOLO (allow any tool call)") {
+		t.Fatal("YOLO row must be visible")
+	}
+	for _, r := range rows {
+		if r.label != "YOLO (allow any tool call)" {
+			continue
+		}
+		if r.onBool == nil {
+			t.Fatal("YOLO row has no toggle")
+		}
+		r.onBool(true)
+		if !c.YOLO {
+			t.Fatal("toggling YOLO did not set cfg.YOLO")
+		}
+		r.onBool(false)
+		if c.YOLO {
+			t.Fatal("untoggling YOLO did not clear cfg.YOLO")
+		}
+		return
+	}
+	t.Fatal("YOLO row not found")
+}

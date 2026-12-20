@@ -207,7 +207,7 @@ func isSystemPath(p string) bool {
 }
 
 // escapesWorkspace reports whether an absolute path is outside the fs root. Only
-// meaningful when the root is enforced (FSAllowOutOfRoot off).
+// meaningful when the root is enforced (both FSAllowOutOfRoot and YOLO off).
 func escapesWorkspace(p string) bool {
 	if !filepath.IsAbs(p) {
 		return false
@@ -215,7 +215,7 @@ func escapesWorkspace(p string) bool {
 	if cfg == nil || cfg.FilePickerDir == "" {
 		return false
 	}
-	if cfg.FSAllowOutOfRoot {
+	if cfg.FSAllowOutOfRoot || cfg.YOLO {
 		return false
 	}
 	root, err := filepath.Abs(cfg.FilePickerDir)
@@ -269,6 +269,12 @@ func flagSetHas(args []string, names ...string) bool {
 // Returns a *models.ToolError (models.CodeDenied) if the command must not run, nil otherwise.
 func EnforceCommandPolicy(toolName, command string) error {
 	if toolName != "bash" || strings.TrimSpace(command) == "" {
+		return nil
+	}
+	if cfg != nil && cfg.YOLO {
+		if logger != nil {
+			logger.Info("YOLO: allowing command without policy", "command", command)
+		}
 		return nil
 	}
 	for _, argv := range policyArgv(command) {

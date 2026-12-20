@@ -447,3 +447,29 @@ func TestAutoApproveDeleteDirsDisabledByDefault(t *testing.T) {
 		t.Error("without AutoApproveDeleteDirs, rm under /tmp must still ask")
 	}
 }
+
+func TestYOLOBypassesCommandPolicy(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{YOLO: true}
+	defer func() { cfg = prev }()
+	UnregisterConfirmConsumer()
+
+	for _, c := range []string{
+		"rm -rf /",
+		"rm /etc/passwd",
+		"rm notes.txt",
+		"sudo ls",
+		"git push --force",
+		"mkfs.ext4 /dev/sda1",
+	} {
+		if err := EnforceCommandPolicy("bash", c); err != nil {
+			t.Errorf("YOLO should allow %q, got %v", c, err)
+		}
+	}
+
+	// Off by default: the veto applies again.
+	cfg.YOLO = false
+	if err := EnforceCommandPolicy("bash", "rm -rf /"); err == nil {
+		t.Error("without YOLO, the veto must still apply")
+	}
+}

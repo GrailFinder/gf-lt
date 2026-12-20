@@ -133,6 +133,10 @@ ReasoningEffort = "medium"
 PlaywrightEnabled = false
 PlaywrightDebug = false # when true opens in gui mode (headless=false)
 FSAllowOutOfRoot = true
+# YOLO skips the bash command policy (vetoed and confirmation-listed commands
+# run without asking) and allows file tools outside the workspace root.
+# Toggle from the Ctrl+P props table as well.
+# YOLO = false
 # Directories where `rm` is auto-approved instead of prompting (the veto list
 # still applies). Every operand must be strictly inside one of these dirs.
 # AutoApproveDeleteDirs = ["/tmp"]

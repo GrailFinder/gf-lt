@@ -141,6 +141,9 @@ func fixedPropsRows() []*propsRow {
 		{kind: rowKindCheckbox, label: "Allow FS out of root",
 			value:  func() string { return yesNo(cfg.FSAllowOutOfRoot) },
 			onBool: func(v bool) { cfg.FSAllowOutOfRoot = v }},
+		{kind: rowKindCheckbox, label: "YOLO (allow any tool call)",
+			value:  func() string { return yesNo(cfg.YOLO) },
+			onBool: func(v bool) { cfg.YOLO = v }},
 		{kind: rowKindCheckbox, label: "Auto turn (for cards with many chars)",
 			value:  func() string { return yesNo(cfg.AutoTurn) },
 			onBool: func(v bool) { cfg.AutoTurn = v }},
@@ -212,11 +215,11 @@ func fixedPropsRows() []*propsRow {
 				}
 			},
 			visible: func() bool { return timestampMode() != TimestampOff }},
-		// Proactive mode (proactive.go): she starts the conversation on her
-		// own. The ticker re-reads these on every change, so toggling works
-		// without a restart. Invalid durations fall back to the defaults
-		// (logged). The tunings below the switch only matter while it is on.
-		{kind: rowKindHeader, label: "Proactive (she starts the conversation on her own)"},
+		// Proactive mode (proactive.go): proactive messages from llm. The
+		// ticker re-reads these on every change, so toggling works without a
+		// restart. Invalid durations fall back to the defaults (logged). The
+		// tunings below the switch only matter while it is on.
+		{kind: rowKindHeader, label: "Proactive (proactive messages from llm)"},
 		{kind: rowKindCheckbox, label: "Proactive enabled",
 			value: func() string { return yesNo(cfg.Proactive.Enabled) },
 			onBool: func(v bool) {

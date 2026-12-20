@@ -167,6 +167,37 @@ func TestFileVerbsEnforceTheFsRoot(t *testing.T) {
 	}
 }
 
+func TestYOLOAllowsFileToolsOutsideRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside-root"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	prevRoot := GetFSRoot()
+	prevAllow, prevYOLO := cfg.FSAllowOutOfRoot, cfg.YOLO
+	SetFSRoot(root)
+	cfg.FSAllowOutOfRoot = false
+	cfg.YOLO = false
+	defer func() {
+		SetFSRoot(prevRoot)
+		cfg.FSAllowOutOfRoot, cfg.YOLO = prevAllow, prevYOLO
+	}()
+
+	if _, err := CallToolWithAgent("bash", map[string]string{"command": "read " + outsideFile}); err == nil {
+		t.Fatal("file verbs must enforce the fs root without FSAllowOutOfRoot/YOLO")
+	}
+
+	cfg.YOLO = true
+	out, err := CallToolWithAgent("bash", map[string]string{"command": "read " + outsideFile})
+	if err != nil {
+		t.Fatalf("YOLO should allow reading outside the fs root, got %v", err)
+	}
+	if !strings.Contains(string(out), "outside-root") {
+		t.Errorf("read output = %q, want the outside file contents", out)
+	}
+}
+
 func TestHelpVerbTableMatchesTheRouter(t *testing.T) {
 	text := verbHelpText()
 	for _, name := range VerbNames() {
